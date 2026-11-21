@@ -2083,7 +2083,85 @@ const FERRAMENTAS_IA = [
   { name: "previsao_dia",
     description: "A previsão calculada de um dia (até 16 dias à frente): clima do almoço, vendas de referência, dias parecidos, faixa provável, efeito chuva e, se já existir, os eventos encontrados de manhã.",
     input_schema: { type: "object", properties: { dia: { type: "string", description: "AAAA-MM-DD" } }, required: ["dia"] } },
+  { name: "projetar_meses",
+    description: "Projeção de FATURAMENTO MENSAL (total do mês, em R$) do mês atual e dos próximos, até 6 meses. Pra cada mês: realizado até ontem + previsão dos dias que faltam. Cada dia que falta é estimado pelo dia equivalente do ano passado (mesma ocorrência do dia da semana no mês, ex.: 3º domingo; feriado = mesmo feriado), corrigido pelo crescimento atual (últimas 8 semanas × as mesmas semanas do ano passado). Dias fechados (seg/ter sem feriado, 25/12, 01/01) contam zero. Traz também o mesmo mês do ano passado fechado, pra comparar. Use esta ferramenta (uma chamada só) pra 'previsão do fim do ano', 'quanto vamos fechar o mês' etc.",
+    input_schema: { type: "object", properties: {
+      meses: { type: "array", items: { type: "string" }, description: "meses AAAA-MM (ex.: [\"2026-11\",\"2026-12\"])" },
+      detalhar_dias: { type: "boolean", description: "true pra listar a estimativa de cada dia que falta (padrão false)" } },
+      required: ["meses"] } },
 ];
+
+// ---------- projeção de faturamento mensal ----------
+async function projetarMeses(meses, detalhar) {
+  const lista = [...new Set((Array.isArray(meses) ? meses : [meses]).map(String))].filter((m) => /^\d{4}-\d{2}$/.test(m)).sort().slice(0, 6);
+  if (!lista.length) throw new Error("informe meses no formato AAAA-MM");
+  const hoje = hojeCuiaba();
+  const mapa = await lerPessoasPorProduto();
+  const hist = await historicoVendas(hoje, mapa);                 // até ontem
+  const atip = await lerDiasAtipicos();
+  const anos = new Set([Number(hoje.slice(0, 4)) - 2]);
+  lista.forEach((m) => { const a = Number(m.slice(0, 4)); anos.add(a); anos.add(a - 1); });
+  const fer = {};
+  for (const a of anos) Object.assign(fer, await feriadosDoAno(a));
+  const normal = (d) => !fer[d] && !atip[d];
+
+  // Crescimento atual: dias abertos normais das últimas 8 semanas × mesma janela 1 ano antes (alinhada pelo dia da semana: −364 dias)
+  const janela = (fim, n) => Object.keys(hist).filter((d) => d < fim && d >= dAdd(fim, -n) && normal(d)).map((d) => hist[d].total);
+  const cresc = (n) => { const a = janela(hoje, n), b = janela(dAdd(hoje, -364), n); return a.length >= 5 && b.length >= 5 ? media(a) / media(b) : null; };
+  const c56 = cresc(56) || 1, c28 = cresc(28) || c56, c84 = cresc(84) || c56;
+  const cMin = Math.min(c28, c56, c84), cMax = Math.max(c28, c56, c84);
+
+  // média recente por dia da semana (fallback quando o dia equivalente do ano passado não existe ou foi atípico)
+  const mediaDow = (dow) => { const v = Object.keys(hist).filter((d) => d >= dAdd(hoje, -56) && dDow(d) === dow && normal(d)).map((d) => hist[d].total); return v.length ? media(v) : 0; };
+  const nomeFer = {}; Object.entries(fer).forEach(([d, n]) => { nomeFer[`${d.slice(0, 4)}|${n}`] = d; });
+
+  const estimar = (d) => {
+    const dow = dDow(d), md = d.slice(5);
+    if (CASA_FECHADA[md]) return { valor: 0, base: `fechado (${CASA_FECHADA[md]})` };
+    if (!fer[d] && (dow === 1 || dow === 2)) return { valor: 0, base: "fechado" };
+    const anoAnt = Number(d.slice(0, 4)) - 1;
+    let eq = null;
+    if (fer[d]) eq = nomeFer[`${anoAnt}|${fer[d]}`] || `${anoAnt}-${md}`;
+    else {
+      const n = Math.ceil(Number(d.slice(8, 10)) / 7);
+      eq = nesimoDiaSemana(anoAnt, Number(d.slice(5, 7)), dow, n);
+      if (fer[eq]) eq = null;                                   // ano passado era feriado: não serve pra dia normal
+    }
+    if (eq && hist[eq] && !atip[eq]) return { valor: hist[eq].total * c56, faixa: [hist[eq].total * cMin, hist[eq].total * cMax], base: `${eq} R$${r0(hist[eq].total)}` };
+    const m = mediaDow(dow);
+    return { valor: m, faixa: [m * 0.85, m * 1.15], base: `média recente das ${DIAS_SEMANA_LONGO[dow]}s` };
+  };
+
+  const out = [];
+  for (const m of lista) {
+    const [a, mm] = m.split("-").map(Number);
+    const ultimo = new Date(Date.UTC(a, mm, 0)).getUTCDate();
+    let real = 0, diasReal = 0, prev = 0, pMin = 0, pMax = 0, diasPrev = 0;
+    const detalhe = [];
+    for (let i = 1; i <= ultimo; i++) {
+      const d = `${m}-${String(i).padStart(2, "0")}`;
+      if (d < hoje) { if (hist[d]) { real += hist[d].total; diasReal++; } continue; }
+      const e = estimar(d);
+      prev += e.valor; pMin += e.faixa ? e.faixa[0] : 0; pMax += e.faixa ? e.faixa[1] : 0;
+      if (e.valor > 0) diasPrev++;
+      if (detalhar) detalhe.push(`${d} ${DIAS_SEMANA_LONGO[dDow(d)].slice(0, 3)}${fer[d] ? " (" + fer[d] + ")" : ""}${atip[d] ? " [atípico: " + atip[d] + "]" : ""}: R$${r0(e.valor)} (${e.base})`);
+    }
+    const mAnt = `${a - 1}-${String(mm).padStart(2, "0")}`;
+    const ant = Object.keys(hist).filter((d) => d.startsWith(mAnt));
+    const totAnt = ant.reduce((s, d) => s + hist[d].total, 0);
+    const proj = real + prev;
+    out.push({ mes: m, realizado_ate_ontem: r0(real), dias_realizados: diasReal,
+      previsto_dias_restantes: r0(prev), dias_abertos_restantes: diasPrev,
+      projecao_mes: r0(proj), faixa_mes: [r0(real + pMin), r0(real + pMax)],
+      mesmo_mes_ano_passado: { faturamento: r0(totAnt), dias_abertos: ant.length },
+      variacao_vs_ano_passado: totAnt ? `${Math.round((proj / totAnt - 1) * 100)}%` : null,
+      ...(detalhar ? { dias: detalhe } : {}) });
+  }
+  return { hoje, crescimento_usado: `${Math.round((c56 - 1) * 100)}% (8 semanas; 4 sem: ${Math.round((c28 - 1) * 100)}%, 12 sem: ${Math.round((c84 - 1) * 100)}%)`,
+    atipicos_considerados: Object.keys(atip).filter((d) => lista.some((m) => d.startsWith(m))),
+    meses: out,
+    observacao: "Estimativa sem clima nem eventos (que só existem até ~16 dias à frente). A faixa usa o crescimento de 4, 8 e 12 semanas; dias sem equivalente no ano passado usam ±15% da média recente." };
+}
 
 async function executarFerramentaIA(nome, inp) {
   const lim = (n, d) => Math.max(1, Math.min(Number(n) || d, 50));
@@ -2194,6 +2272,7 @@ async function executarFerramentaIA(nome, inp) {
       faturamento: r0(x.total), clientes: x.clientes, vendedores: x.vendedores,
       temp_max: x.clima ? x.clima.tMax : null, chuva_almoco: x.clima ? x.clima.chuvaAlmoco : null })) };
   }
+  if (nome === "projetar_meses") return projetarMeses(inp.meses, !!inp.detalhar_dias);
   if (nome === "previsao_dia") {
     if (!DIA_ISO.test(inp.dia || "")) throw new Error("dia deve ser AAAA-MM-DD");
     const r = await montarPrevisao(inp.dia, true, {});   // sem nova busca de eventos (não gasta)
@@ -2228,6 +2307,9 @@ COMO A PREVISÃO DAS 7H É FEITA (pra você explicar acertos e erros)
 - Feriados: os nacionais + 08/04 (Cuiabá); 24/12 e 31/12 contam como feriado. A casa não abre em 25/12 nem em 01/01. Véspera de feriado = só o dia imediatamente anterior.
 - Dias parecidos: candidatos do mesmo dia da semana (ou outros feriados, se o dia é feriado), de qualquer ano. Cada dia é medido pelo DESEMPENHO RELATIVO: quanto vendeu em relação à média do mesmo dia da semana (sem feriado) nas 8 semanas anteriores a ele ("+15%", "−30%"). Pontuação de parecença: chuva no almoço diferente pesa 3, véspera de feriado diferente pesa 3, cada 3°C de diferença pesa 1, fase do mês diferente (1-5, 6-10, 11-20, 21-31) pesa 1, e a idade só desempata (0,3 por ano). Faixa provável = média atual das últimas 8 do dia da semana × desempenho dos 8 dias mais parecidos (percentis 25 a 75). O efeito chuva também é calculado no desempenho relativo, com todo o histórico daquele dia da semana.
 - Dias atípicos (dia_atipico): dias de eleição (1º domingo e último domingo de outubro em anos pares, com lei seca em Cuiabá — a Primus cumpre e perde cliente pra concorrente que vende) e dias marcados pelo dono com /atipico no bot da previsão. Eles ficam FORA da média, dos dias parecidos e do efeito chuva. Ao comparar períodos, avise quando um deles cair no meio e não use como dia normal.
+- Projeção de meses (fim de ano, "quanto vamos fechar"): use projetar_meses numa chamada só, com todos os meses pedidos. Ela já soma o realizado com a previsão dos dias que faltam e compara com o mesmo mês do ano passado.
+- Quando o dono pedir faturamento mensal, mostre o TOTAL do mês em R$ (faturamento_total de resumo_periodo agrupado por mes), não a média por dia; se os dias abertos forem bem diferentes, cite isso numa linha.
+- Planeje antes de consultar: perguntas grandes cabem em 1 a 3 consultas. Responda em no máximo ~25 linhas; se o assunto for maior, entregue o principal e ofereça o detalhe.
 - Faixa provável: do percentil 25 ao 75 dos 8 dias mais parecidos — ou seja, por construção, metade dos dias cai fora da faixa. Em véspera de feriado com efeito medido, os dias normais da faixa são ajustados por esse efeito.
 - Efeito chuva: mesmo tipo de dia no último ano, com x sem chuva no almoço. Tendência: últimos 3 x média de referência (só aparece se passar de 10%).
 - Eventos e a leitura do dia vêm de uma busca na web feita às 7h.
@@ -2248,7 +2330,7 @@ async function chamarClaudeIA(apiKey, messages, sistema, semFerramenta = false) 
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST", signal: AbortSignal.timeout(120000),
     headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: MODELO_IA, max_tokens: 2000, system: sistema, tools, messages,
+    body: JSON.stringify({ model: MODELO_IA, max_tokens: 4000, system: sistema, tools, messages,
       ...(semFerramenta ? { tool_choice: { type: "none" } } : {}) }),
   });
   const j = await r.json();
@@ -2290,7 +2372,23 @@ async function responderIA(chat, pergunta, token, apiKey, sistema) {
       messages.push({ role: "user", content: resultados });
       continue;
     }
-    resposta = (j.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+    const txt = (j.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+    if (txt && j.stop_reason !== "max_tokens") { resposta = txt; break; }
+    if (txt && ultima) { resposta = txt + "\n\n(…a resposta ficou longa e foi cortada. Pede a continuação ou uma parte específica.)"; break; }
+    // Veio cortada (max_tokens) ou vazia: pede pra terminar resumindo, sem novas consultas.
+    console.log(`[IA] volta ${volta}: stop=${j.stop_reason}, texto=${txt.length} chars -> pedindo fechamento`);
+    if (j.content && j.content.length && !usos.length) messages.push({ role: "assistant", content: j.content.filter((b) => b.type === "text" && b.text) });
+    if (messages[messages.length - 1].role === "assistant" && !messages[messages.length - 1].content.length) messages.pop();
+    if (messages[messages.length - 1].role === "assistant") {
+      messages.push({ role: "user", content: "Sua resposta foi cortada. Reescreva a resposta inteira de forma mais curta (no máximo 25 linhas), só com o que já consultou." });
+    }
+    const f = await chamarClaudeIA(apiKey, messages, sistema, true);
+    uso.entrada += (f.usage && f.usage.input_tokens) || 0;
+    uso.saida += (f.usage && f.usage.output_tokens) || 0;
+    uso.cache += (f.usage && f.usage.cache_read_input_tokens) || 0;
+    uso.cacheEscrita += (f.usage && f.usage.cache_creation_input_tokens) || 0;
+    resposta = (f.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim() || null;
+    break;
   }
   if (!resposta) resposta = "Não consegui fechar a análise dessa vez. Tenta de novo ou divide a pergunta em partes?";
 
