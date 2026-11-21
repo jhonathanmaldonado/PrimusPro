@@ -1749,7 +1749,7 @@ async function eventosELeitura(dia, fatos, apiKey, usarCache) {
 `Você ajuda o dono da Primus Peixaria: restaurante de peixes no bairro São Gonçalo Beira Rio, em Cuiabá-MT. Atende só no almoço (11h às 15h), de quarta a domingo e feriados, e tem estacionamento próprio.
 Data analisada: ${DIAS_SEMANA_LONGO[dow]}, ${dBRAno(dia)}.
 
-TAREFA 1 — Pesquise na web eventos em Cuiabá e Várzea Grande NESSA data que possam afetar o movimento do almoço (pra mais ou pra menos): jogos na Arena Pantanal, shows, feiras, festas e eventos no São Gonçalo Beira Rio e na Orla do Porto, corridas de rua, interdições de vias, grandes eventos religiosos, provas e concursos (ENEM etc.), pontos facultativos. Ignore eventos noturnos que não mexem com o almoço, a não ser que fechem ruas. Inclua só eventos confirmados pra essa data. Se não achar nada relevante, devolva a lista vazia — não invente.
+TAREFA 1 — Pesquise na web eventos em Cuiabá e Várzea Grande NESSA data que possam afetar o movimento do almoço (pra mais ou pra menos). PRIORIDADE: eventos no Hotel Fazenda Mato Grosso (congressos, convenções, encontros de empresas, feiras, formaturas, casamentos) — fica perto da Primus e traz muita gente de fora de passagem por Cuiabá, que vira cliente; inclua também eventos que durem vários dias e estejam acontecendo nessa data, com impacto "positivo". Depois: jogos na Arena Pantanal, shows, feiras, festas e eventos no São Gonçalo Beira Rio e na Orla do Porto, corridas de rua, interdições de vias, grandes eventos religiosos, provas e concursos (ENEM etc.), pontos facultativos. Ignore eventos noturnos que não mexem com o almoço, a não ser que fechem ruas. Inclua só eventos confirmados pra essa data. Se não achar nada relevante, devolva a lista vazia — não invente.
 
 TAREFA 2 — Escreva a leitura do dia em 3 a 6 tópicos curtos (uma ideia por tópico, uma frase cada, tom direto, de dono pra dono), juntando os fatos abaixo e os eventos encontrados. Use SOMENTE os números que estão nos fatos; não crie números novos nem porcentagens novas.
 
@@ -2089,7 +2089,118 @@ const FERRAMENTAS_IA = [
       meses: { type: "array", items: { type: "string" }, description: "meses AAAA-MM (ex.: [\"2026-11\",\"2026-12\"])" },
       detalhar_dias: { type: "boolean", description: "true pra listar a estimativa de cada dia que falta (padrão false)" } },
       required: ["meses"] } },
+  { name: "vendas_por_categoria",
+    description: "Vendas por CATEGORIA de produto: prato (principal), entrada, bebida, sobremesa (inclui sorvete), outros. Pra cada grupo (total, mês ou dia da semana): faturamento e participação de cada categoria, R$ e itens por cliente, e os AGREGADOS (entrada + bebida + sobremesa) por cliente. No modo total traz também os dias divididos em 4 faixas de agregados por cliente, com faturamento, clientes, ticket e vendedores médios de cada faixa — pra ver se dia de equipe vendendo mais agregados fatura mais. Use pra perguntas de venda agregada, bebida, entrada, sobremesa, sorvete, ticket.",
+    input_schema: { type: "object", properties: {
+      inicio: { type: "string", description: "AAAA-MM-DD" }, fim: { type: "string", description: "AAAA-MM-DD" },
+      agrupar: { type: "string", enum: ["total", "mes", "dia_semana"] },
+      dia_semana: { type: "string", description: "opcional: filtra um dia da semana" } },
+      required: ["inicio", "fim"] } },
 ];
+
+// ---------- categorias de produto (prato, entrada, bebida, sobremesa, outros) ----------
+// primus_config/categorias_produto.mapa { NOME: categoria }. Produto novo: tenta por palavra-chave;
+// o que sobrar é classificado uma vez pelo Claude e fica guardado. O dono corrige com /categoria na Pri.
+const CATEGORIAS = ["prato", "entrada", "bebida", "sobremesa", "outros"];
+const REF_CATEGORIAS = () => db.collection("primus_config").doc("categorias_produto");
+const AGREGADOS = ["entrada", "bebida", "sobremesa"];
+function categoriaPorPalavra(nome) {
+  const n = nome.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (/SORVETE|PICOLE|MALPE|ACAI|PUDIM|MOUSSE|PETIT|SOBREMESA|DOCE|BROWNIE|TORTA|CHURROS|SUNDAE|CASQUINHA/.test(n)) return "sobremesa";
+  if (/COCA|PEPSI|GUARANA|FANTA|SPRITE|SCHWEPPES|TONICA|REFRI|SUCO|AGUA|H2O|SODA|LIMONADA|CERVEJA|CHOPP|CHOPE|HEINEKEN|BUDWEISER|CORONA|STELLA|SPATEN|ORIGINAL|BRAHMA|SKOL|AMSTEL|LONG NECK|VINHO|ESPUMANTE|CAIPIRINHA|CAIPIROSKA|DRINK|DOSE|GIN|WHISKY|VODKA|CACHACA|ENERGETICO|RED BULL|CAFE|CHA |MATE|ICE|APEROL|MOJITO|SAKE/.test(n)) return "bebida";
+  if (/EMBALAGEM|MARMITEX|SACOLA|DESCARTAVEL|TAXA|COUVERT|GORJETA|SERVICO|ENTREGA|DELIVERY/.test(n)) return "outros";
+  if (/ENTRADA|PORCAO|ISCA|BOLINHO|PASTEL|CALDO|PETISCO|CEVICHE|CARPACCIO|SALADA|BRUSCHETTA|MANDIOCA FRITA|BATATA FRITA/.test(n)) return "entrada";
+  return null;
+}
+async function mapaCategorias(nomes) {
+  const s = await REF_CATEGORIAS().get();
+  const mapa = (s.exists && s.data().mapa) || {};
+  const faltam = [...new Set(nomes)].filter((n) => !mapa[n]);
+  if (!faltam.length) return mapa;
+  const novos = {};
+  const pessoas = await lerPessoasPorProduto();
+  const duvida = [];
+  faltam.forEach((n) => { const c = categoriaPorPalavra(n); if (c) novos[n] = c; else duvida.push(n); });
+  // O resto: o Claude classifica (com a dica de quantas pessoas o produto serve, quando existe)
+  for (let i = 0; i < duvida.length; i += 250) {
+    const lote = duvida.slice(i, i + 250);
+    try {
+      const lista = lote.map((n) => `${n}${pessoas[n] !== undefined ? ` [serve ${pessoas[n]} pessoa(s)]` : ""}`).join("\n");
+      const r = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST", signal: AbortSignal.timeout(90000),
+        headers: { "x-api-key": ANTHROPIC_API_KEY.value(), "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        body: JSON.stringify({ model: MODELO_IA, max_tokens: 8000, messages: [{ role: "user", content:
+          `Produtos vendidos numa peixaria em Cuiabá (almoço). Classifique cada um em: prato (prato principal/refeição, inclui peixes, moquecas, peixadas, rodízio, pratos individuais e acompanhamentos que fazem parte da refeição), entrada (porções, petiscos, caldos, saladas de entrada), bebida, sobremesa (inclui sorvetes), outros (embalagens, taxas, itens que não são comida nem bebida).\nDevolva APENAS um JSON {"NOME EXATO": "categoria"}.\n\n${lista}` }] }),
+      });
+      const j = await r.json();
+      const txt = ((j.content || []).find((b) => b.type === "text") || {}).text || "";
+      const obj = JSON.parse(txt.slice(txt.indexOf("{"), txt.lastIndexOf("}") + 1));
+      lote.forEach((n) => { if (CATEGORIAS.includes(obj[n])) novos[n] = obj[n]; });
+      const { FieldValue } = require("firebase-admin/firestore");
+      await db.collection("primus_ia_uso").doc(hojeCuiaba()).set({
+        entrada: FieldValue.increment((j.usage && j.usage.input_tokens) || 0), saida: FieldValue.increment((j.usage && j.usage.output_tokens) || 0) }, { merge: true });
+    } catch (e) { console.error("[categorias] classificação falhou:", e.message); }
+  }
+  if (Object.keys(novos).length) await REF_CATEGORIAS().set({ mapa: novos }, { merge: true });
+  return { ...mapa, ...novos };
+}
+
+async function vendasPorCategoria(inp) {
+  const dias = filtrarDiaSemana(await carregarDiasIA(inp.inicio, inp.fim, true), inp.dia_semana).filter((x) => !x.atipico);
+  const nomes = [];
+  dias.forEach((x) => (x.produtos || []).forEach((p) => nomes.push(p.nome)));
+  const mapa = await mapaCategorias(nomes);
+  // por dia: R$ e qtd por categoria
+  dias.forEach((x) => {
+    x.cat = {}; CATEGORIAS.forEach((c) => (x.cat[c] = { r: 0, q: 0 }));
+    (x.produtos || []).forEach((p) => { const c = mapa[p.nome] || "outros"; x.cat[c].r += p.total; x.cat[c].q += p.qtd; });
+    x.agreg = AGREGADOS.reduce((s, c) => s + x.cat[c].r, 0);
+  });
+  const resumir = (ds) => {
+    const comCli = ds.filter((x) => x.clientes > 0);
+    const cli = comCli.reduce((s, x) => s + x.clientes, 0) || 1;
+    const fat = ds.reduce((s, x) => s + x.total, 0) || 1;
+    const somaProd = ds.reduce((s, x) => s + CATEGORIAS.reduce((t, c) => t + x.cat[c].r, 0), 0) || 1;
+    const porCat = {};
+    CATEGORIAS.forEach((c) => {
+      const r = ds.reduce((s, x) => s + x.cat[c].r, 0), q = ds.reduce((s, x) => s + x.cat[c].q, 0);
+      const rc = comCli.reduce((s, x) => s + x.cat[c].r, 0), qc = comCli.reduce((s, x) => s + x.cat[c].q, 0);
+      porCat[c] = { faturamento: r0(r), participacao: `${r1(r / somaProd * 100)}%`, reais_por_cliente: r1(rc / cli), itens_por_cliente: r1(qc / cli) };
+    });
+    const agC = comCli.reduce((s, x) => s + x.agreg, 0);
+    return { dias: ds.length, faturamento_total: r0(fat), faturamento_medio_dia: r0(fat / (ds.length || 1)),
+      clientes_medio_dia: comCli.length ? r0(cli / comCli.length) : null, ticket_pessoa: r0(comCli.reduce((s, x) => s + x.total, 0) / cli),
+      agregados_por_cliente: r1(agC / cli), agregados_participacao: `${r1(ds.reduce((s, x) => s + x.agreg, 0) / somaProd * 100)}%`,
+      vendedores_medio: r1(media(ds.filter((x) => x.vendedores).map((x) => x.vendedores))), por_categoria: porCat };
+  };
+  const modo = inp.agrupar || "total";
+  const out = { periodo: [inp.inicio, inp.fim], obs: "Dias atípicos fora. Categorias automáticas (o dono corrige com /categoria na Pri)." };
+  if (modo === "total") {
+    out.total = resumir(dias);
+    // faixas de agregados por cliente (comparar só o mesmo dia da semana evita misturar domingo com quarta)
+    const ok = dias.filter((x) => x.clientes > 0).map((x) => ({ x, a: x.agreg / x.clientes })).sort((p, q) => p.a - q.a);
+    if (ok.length >= 8) {
+      const q = Math.ceil(ok.length / 4);
+      out.faixas_agregados_por_cliente = [0, 1, 2, 3].map((i) => {
+        const fat = ok.slice(i * q, (i + 1) * q);
+        const ds = fat.map((o) => o.x);
+        return { faixa: ["25% menores", "2ª faixa", "3ª faixa", "25% maiores"][i],
+          agregados_por_cliente: `R$ ${r0(fat[0].a)} a ${r0(fat[fat.length - 1].a)}`, dias: ds.length,
+          faturamento_medio_dia: r0(media(ds.map((x) => x.total))), clientes_medio_dia: r0(media(ds.map((x) => x.clientes))),
+          ticket_pessoa: r0(ds.reduce((s, x) => s + x.total, 0) / (ds.reduce((s, x) => s + x.clientes, 0) || 1)),
+          vendedores_medio: r1(media(ds.filter((x) => x.vendedores).map((x) => x.vendedores))) };
+      });
+      out.obs += " Faixas misturam dias da semana se não filtrar dia_semana: pra conclusão de equipe, filtre um dia.";
+    }
+  } else {
+    const g = {};
+    dias.forEach((x) => { const k = modo === "mes" ? x.data.slice(0, 7) : x.diaSemana; (g[k] = g[k] || []).push(x); });
+    out.grupos = Object.entries(g).map(([k, ds]) => ({ grupo: k, ...resumir(ds) }));
+  }
+  const semCat = Object.entries(mapa).filter(([, c]) => c === "outros").length;
+  if (semCat) out.produtos_em_outros = semCat;
+  return out;
+}
 
 // ---------- projeção de faturamento mensal ----------
 async function projetarMeses(meses, detalhar) {
@@ -2168,12 +2279,14 @@ async function executarFerramentaIA(nome, inp) {
   if (nome === "resumo_periodo") {
     const dias = filtrarDiaSemana(await carregarDiasIA(inp.inicio, inp.fim), inp.dia_semana);
     const modo = inp.agrupar || "total";
-    if (modo === "total") return { periodo: [inp.inicio, inp.fim], ...resumoGrupo(dias) };
+    const atipDentro = dias.filter((x) => x.atipico).map((x) => `${x.data} (${x.atipico})`);
+    const notaAtip = atipDentro.length ? { dias_atipicos_no_periodo: atipDentro } : {};
+    if (modo === "total") return { periodo: [inp.inicio, inp.fim], ...resumoGrupo(dias), ...notaAtip };
     const chave = (x) => modo === "dia" ? x.data : modo === "mes" ? x.data.slice(0, 7)
       : modo === "dia_semana" ? x.diaSemana : (() => { const dt = dParse(x.data); dt.setUTCDate(dt.getUTCDate() - ((dt.getUTCDay() + 6) % 7)); return "semana de " + dIso(dt); })();
     const g = {};
     dias.forEach((x) => (g[chave(x)] = g[chave(x)] || []).push(x));
-    return { periodo: [inp.inicio, inp.fim], agrupado_por: modo,
+    return { periodo: [inp.inicio, inp.fim], agrupado_por: modo, ...notaAtip,
       grupos: Object.entries(g).slice(0, 200).map(([k, ds]) => ({ grupo: k, ...resumoGrupo(ds) })) };
   }
   if (nome === "comparar_periodos") {
@@ -2273,6 +2386,7 @@ async function executarFerramentaIA(nome, inp) {
       temp_max: x.clima ? x.clima.tMax : null, chuva_almoco: x.clima ? x.clima.chuvaAlmoco : null })) };
   }
   if (nome === "projetar_meses") return projetarMeses(inp.meses, !!inp.detalhar_dias);
+  if (nome === "vendas_por_categoria") return vendasPorCategoria(inp);
   if (nome === "previsao_dia") {
     if (!DIA_ISO.test(inp.dia || "")) throw new Error("dia deve ser AAAA-MM-DD");
     const r = await montarPrevisao(inp.dia, true, {});   // sem nova busca de eventos (não gasta)
@@ -2286,12 +2400,29 @@ async function executarFerramentaIA(nome, inp) {
 }
 
 // ---------- conversa ----------
-function promptSistemaIA(nome, ehDono) {
+// O que a Pri sabe sobre a Primus (diferenciais, contexto). Editável pelo dono no próprio bot:
+// /sobre (mostra) · /sobre + texto (acrescenta) · /sobre - 3 (apaga o item 3). Fica em primus_config/ia.sobre.
+const SOBRE_PADRAO = [
+  "Cardápio gluten free: atrai um público que tem poucas opções seguras na cidade.",
+  "É um lugar turístico: recebe turistas e visitantes de fora de Cuiabá, além do público local.",
+  "Destaque do Tripadvisor por 3 anos consecutivos.",
+  "Bem ranqueada e bem avaliada no Google.",
+  "Eventos no Hotel Fazenda Mato Grosso, que fica perto, trazem muita gente de fora de passagem por Cuiabá: aumentam o movimento de turistas na Primus.",
+];
+async function sobrePrimus() {
+  try { const s = await REF_IA_CONFIG().get(); const l = s.exists && s.data().sobre; return Array.isArray(l) ? l : SOBRE_PADRAO; }
+  catch (_) { return SOBRE_PADRAO; }
+}
+
+function promptSistemaIA(nome, ehDono, sobre = SOBRE_PADRAO) {
   const hoje = hojeCuiaba();
   const quem = ehDono ? "Você está conversando com o Jhonathan, o dono." : `Você está conversando com ${nome || "alguém da gestão"}, da gestão da Primus (o dono, Jhonathan, liberou o acesso).`;
   return `Você é a Pri, a inteligência artificial da Primus: analista de dados e parceira de decisão da gestão da Primus Peixaria (restaurante de peixes no São Gonçalo Beira Rio, Cuiabá-MT; só almoço, 11h–15h, quarta a domingo e feriados; estacionamento próprio).
 ${quem}
 Hoje é ${DIAS_SEMANA_LONGO[dDow(hoje)]}, ${hoje}. O histórico de vendas vai de junho/2024 até ontem.
+
+SOBRE A PRIMUS (diferenciais — use nas análises: público, sazonalidade de turismo, reputação; não estão no banco de dados)
+${sobre.map((x) => "- " + x).join("\n")}
 
 COMO TRABALHAR
 - Planeje antes: peça de uma vez, na mesma rodada, todas as consultas que precisar (várias ferramentas juntas). Use no máximo umas 5 consultas por pergunta e depois responda com o que tiver.
@@ -2307,6 +2438,7 @@ COMO A PREVISÃO DAS 7H É FEITA (pra você explicar acertos e erros)
 - Feriados: os nacionais + 08/04 (Cuiabá); 24/12 e 31/12 contam como feriado. A casa não abre em 25/12 nem em 01/01. Véspera de feriado = só o dia imediatamente anterior.
 - Dias parecidos: candidatos do mesmo dia da semana (ou outros feriados, se o dia é feriado), de qualquer ano. Cada dia é medido pelo DESEMPENHO RELATIVO: quanto vendeu em relação à média do mesmo dia da semana (sem feriado) nas 8 semanas anteriores a ele ("+15%", "−30%"). Pontuação de parecença: chuva no almoço diferente pesa 3, véspera de feriado diferente pesa 3, cada 3°C de diferença pesa 1, fase do mês diferente (1-5, 6-10, 11-20, 21-31) pesa 1, e a idade só desempata (0,3 por ano). Faixa provável = média atual das últimas 8 do dia da semana × desempenho dos 8 dias mais parecidos (percentis 25 a 75). O efeito chuva também é calculado no desempenho relativo, com todo o histórico daquele dia da semana.
 - Dias atípicos (dia_atipico): dias de eleição (1º domingo e último domingo de outubro em anos pares, com lei seca em Cuiabá — a Primus cumpre e perde cliente pra concorrente que vende) e dias marcados pelo dono com /atipico no bot da previsão. Eles ficam FORA da média, dos dias parecidos e do efeito chuva. Ao comparar períodos, avise quando um deles cair no meio e não use como dia normal.
+- Venda agregada (bebida, entrada, sobremesa/sorvete), ticket e "equipe vendendo mais": use vendas_por_categoria numa chamada (ex.: agrupar mes; ou total com dia_semana pra ver as faixas). Lembre que dia cheio vende mais de tudo: compare agregados POR CLIENTE, no mesmo dia da semana.
 - Projeção de meses (fim de ano, "quanto vamos fechar"): use projetar_meses numa chamada só, com todos os meses pedidos. Ela já soma o realizado com a previsão dos dias que faltam e compara com o mesmo mês do ano passado.
 - Quando o dono pedir faturamento mensal, mostre o TOTAL do mês em R$ (faturamento_total de resumo_periodo agrupado por mes), não a média por dia; se os dias abertos forem bem diferentes, cite isso numa linha.
 - Planeje antes de consultar: perguntas grandes cabem em 1 a 3 consultas. Responda em no máximo ~25 linhas; se o assunto for maior, entregue o principal e ofereça o detalhe.
@@ -2379,9 +2511,11 @@ async function responderIA(chat, pergunta, token, apiKey, sistema) {
     console.log(`[IA] volta ${volta}: stop=${j.stop_reason}, texto=${txt.length} chars -> pedindo fechamento`);
     if (j.content && j.content.length && !usos.length) messages.push({ role: "assistant", content: j.content.filter((b) => b.type === "text" && b.text) });
     if (messages[messages.length - 1].role === "assistant" && !messages[messages.length - 1].content.length) messages.pop();
-    if (messages[messages.length - 1].role === "assistant") {
-      messages.push({ role: "user", content: "Sua resposta foi cortada. Reescreva a resposta inteira de forma mais curta (no máximo 25 linhas), só com o que já consultou." });
-    }
+    const nudge = "Responda agora, em no máximo 25 linhas, só com o que já consultou (sem novas consultas). Se faltar dado, diga o que faltou.";
+    const ultMsg = messages[messages.length - 1];
+    if (ultMsg.role === "assistant") messages.push({ role: "user", content: "Sua resposta foi cortada. " + nudge });
+    else if (typeof ultMsg.content === "string") ultMsg.content = [{ type: "text", text: ultMsg.content }, { type: "text", text: nudge }];
+    else ultMsg.content = [...ultMsg.content, { type: "text", text: nudge }];
     const f = await chamarClaudeIA(apiKey, messages, sistema, true);
     uso.entrada += (f.usage && f.usage.input_tokens) || 0;
     uso.saida += (f.usage && f.usage.output_tokens) || 0;
@@ -2453,6 +2587,49 @@ async function tratarUpdateIA(upd, token, chatDono, apiKey) {
       await tgApi(token, "sendMessage", { chat_id: chat, text: await textoCustos(ini, fim) });
       return;
     }
+    const mCat = texto.match(/^\/categoria(?:@\w+)?\s+(.+?)\s*=\s*(\w+)$/i);
+    if (mCat) {
+      const nomeP = normProd(mCat[1]), cat = mCat[2].toLowerCase();
+      if (!CATEGORIAS.includes(cat)) {
+        await tgApi(token, "sendMessage", { chat_id: chat, text: `❓ Categoria tem que ser: ${CATEGORIAS.join(", ")}.` });
+        return;
+      }
+      await REF_CATEGORIAS().set({ mapa: { [nomeP]: cat } }, { merge: true });
+      await tgApi(token, "sendMessage", { chat_id: chat, text: `✅ ${nomeP} → ${cat}` });
+      return;
+    }
+    const mCats = texto.match(/^\/categorias(?:@\w+)?\s*(\w+)?$/i);
+    if (mCats) {
+      const s2 = await REF_CATEGORIAS().get();
+      const mapa = (s2.exists && s2.data().mapa) || {};
+      const filtro = (mCats[1] || "").toLowerCase();
+      if (CATEGORIAS.includes(filtro)) {
+        const ls = Object.keys(mapa).filter((n) => mapa[n] === filtro).sort();
+        await enviarTextoLongo(token, chat, `🏷 ${filtro} (${ls.length}):\n${ls.join("\n") || "(nenhum)"}\n\nCorrigir: /categoria NOME DO PRODUTO = bebida`);
+      } else {
+        const cont = {}; Object.values(mapa).forEach((c) => (cont[c] = (cont[c] || 0) + 1));
+        await tgApi(token, "sendMessage", { chat_id: chat, text: Object.keys(mapa).length
+          ? `🏷 Categorias dos produtos:\n${CATEGORIAS.map((c) => `• ${c}: ${cont[c] || 0}`).join("\n")}\n\nVer a lista: /categorias bebida (ou prato, entrada, sobremesa, outros)\nCorrigir: /categoria NOME DO PRODUTO = entrada`
+          : "Ainda não classifiquei os produtos. Pergunte algo sobre bebidas/entradas/sobremesas que eu classifico na hora." });
+      }
+      return;
+    }
+    const mSob = texto.match(/^\/sobre(?:@\w+)?\s*([+-])?\s*([\s\S]*)$/i);
+    if (mSob) {
+      let lista = [...(await sobrePrimus())];
+      let aviso = "";
+      if (mSob[1] === "+" && mSob[2].trim()) { lista.push(mSob[2].trim().slice(0, 300)); aviso = "✅ Anotado.\n\n"; }
+      else if (mSob[1] === "-") {
+        const n = Number(mSob[2]);
+        if (n >= 1 && n <= lista.length) { lista.splice(n - 1, 1); aviso = `🗑 Item ${n} apagado.\n\n`; }
+        else aviso = "❓ Número inválido.\n\n";
+      }
+      if (mSob[1]) await REF_IA_CONFIG().set({ sobre: lista }, { merge: true });
+      await tgApi(token, "sendMessage", { chat_id: chat, text: aviso + "🏷 O que a Pri sabe sobre a Primus:\n" +
+        (lista.map((x, i) => `${i + 1}. ${x}`).join("\n") || "(nada)") +
+        "\n\nAcrescentar: /sobre + texto\nApagar: /sobre - número" });
+      return;
+    }
     if (/^\/acessos(@\w+)?$/i.test(texto)) {
       const lista = await autorizadosIA();
       const linhas = Object.entries(lista).map(([id, n]) => `• ${n} — ${id}`);
@@ -2481,6 +2658,8 @@ async function tratarUpdateIA(upd, token, chatDono, apiKey) {
     if (ehDono) await tgApi(token, "setMyCommands", { scope: { type: "chat", chat_id: Number(chat) }, commands: [
       { command: "nova", description: "Começar uma conversa nova (esquece o contexto)" },
       { command: "acessos", description: "Quem pode usar a Pri" },
+      { command: "sobre", description: "O que a Pri sabe sobre a Primus (diferenciais)" },
+      { command: "categorias", description: "Categorias dos produtos (bebida, entrada...)" },
       { command: "custos", description: "Quanto a I.A. gastou no mês (ou /custos 10/2026)" },
       { command: "ajuda", description: "Como usar" }] });
     await tgApi(token, "sendMessage", { chat_id: chat, text:
@@ -2495,7 +2674,7 @@ async function tratarUpdateIA(upd, token, chatDono, apiKey) {
   }
   let resposta;
   try {
-    resposta = await responderIA(chat, texto, token, apiKey, promptSistemaIA(nome, ehDono));
+    resposta = await responderIA(chat, texto, token, apiKey, promptSistemaIA(nome, ehDono, await sobrePrimus()));
   } catch (e) {
     console.error("[IA] erro:", e);
     resposta = `❌ Deu erro na análise: ${String(e.message || e).slice(0, 200)}`;
