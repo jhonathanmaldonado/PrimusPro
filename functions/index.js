@@ -1178,7 +1178,7 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
   // Clima
   let climaHoje = null;
   let faixaPrev = null;
-  let fatPorVendRef = null;
+  let fatPorVendRef = null, ticketRef = null;
   try {
     const c = await climaAtendimento(dia);
     climaHoje = c;
@@ -1295,6 +1295,7 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
     if (comCli.length) {
       const mc = media(comCli.map((d) => hist[d].clientes));
       const ticket = media(comCli.map((d) => hist[d].total / hist[d].clientes));
+      ticketRef = ticket;
       const porVend = comCli.filter((d) => hist[d].vendedores > 0);
       const cliVend = porVend.length ? media(porVend.map((d) => hist[d].clientes / hist[d].vendedores)) : 0;
       partes.push(`👥 <b>Clientes:</b> média de <b>${Math.round(mc)}</b> ${masc(dow) ? "nesses" : "nessas"} ${DIAS_SEMANA_LONGO[dow]}s` +
@@ -1354,6 +1355,12 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
     } catch (e) { console.error(`[previsao ${dia}] gravar faixa:`, e.message); }
   }
 
+  const garcons = garconsSugeridos(faixaPrev, ticketRef);
+  if (garcons) {
+    const iFaixa = partes.findIndex((p) => p.includes("Faixa provável"));
+    const linhaG = `🧑‍🍳 <b>Sugestão de escala: ${garcons} garçons</b> <i>(até ${GARCOM_MAX_CLIENTES} clientes ou ${brl(GARCOM_MAX_REAIS)} por garçom, no meio da faixa; mínimo ${GARCOM_MINIMO})</i>`;
+    if (iFaixa >= 0) partes[iFaixa] += "\n" + linhaG; else partes.push(linhaG);
+  }
   // Eventos da cidade + leitura do dia (Claude com busca na web)
   if (opcoes.apiKey) {
     try {
@@ -1366,14 +1373,26 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
     }
   }
 
-  const garcons = faixaPrev && fatPorVendRef ? Math.max(1, Math.ceil(((faixaPrev.min + faixaPrev.max) / 2) / fatPorVendRef)) : null;
   return { aberto, texto: partes.join("\n\n"),
     resumo: { faixa: faixaPrev, clima: climaHoje, garcons, feriado, atipico: atipicoHoje } };
 }
 
+// ---------- garçons sugeridos ----------
+// Regra do dono: cada garçom atende bem até 40 clientes OU R$ 5 mil no dia (o que chegar primeiro).
+// Usa o meio da faixa; clientes = meio da faixa ÷ ticket médio das últimas 8 iguais.
+const GARCOM_MAX_CLIENTES = 40;
+const GARCOM_MAX_REAIS = 5000;
+const GARCOM_MINIMO = 2;          // a casa nunca abre com menos de 2 garçons
+function garconsSugeridos(faixa, ticket) {
+  if (!faixa) return null;
+  const meio = (faixa.min + faixa.max) / 2;
+  const porReais = Math.ceil(meio / GARCOM_MAX_REAIS);
+  const porClientes = ticket ? Math.ceil(meio / ticket / GARCOM_MAX_CLIENTES) : 0;
+  return Math.max(GARCOM_MINIMO, porReais, porClientes);
+}
+
 // ---------- previsão da semana (segunda às 7h e /semana) ----------
-// Uma linha por dia: clima, faixa provável e garçons sugeridos
-// (garçons = meio da faixa ÷ faturamento médio por vendedor nas últimas 8 iguais).
+// Uma linha por dia: clima, faixa provável e garçons sugeridos (regra acima).
 async function montarSemana(inicio) {
   const linhas = [];
   let somaMin = 0, somaMax = 0;
@@ -1961,7 +1980,10 @@ async function tratarUpdatePrevisao(upd, token, chatPadrao) {
   if (/^\/semana(@\w+)?$/i.test(texto) || texto === BOTAO_SEMANA) {
     await tgApi(token, "sendMessage", { chat_id: chat, parse_mode: "HTML", text: "⏳ Montando a semana..." });
     let txt;
-    try { txt = await montarSemana(hojeCuiaba()); }
+    // Semana = segunda a domingo. No domingo mostra a semana que vem; nos outros dias, a semana atual.
+    const hj = hojeCuiaba(), dw = dDow(hj);
+    const segunda = dw === 0 ? dAdd(hj, 1) : dAdd(hj, 1 - dw);
+    try { txt = await montarSemana(segunda); }
     catch (e) { console.error("[semana] erro:", e); txt = `❌ Erro: ${escHtml(String(e.message || e).slice(0, 200))}`; }
     await tgApi(token, "sendMessage", { chat_id: chat, parse_mode: "HTML", text: txt });
     return;
@@ -1992,12 +2014,12 @@ async function tratarUpdatePrevisao(upd, token, chatPadrao) {
   // /start ou qualquer outra coisa: explica e (re)mostra o teclado
   await tgApi(token, "setMyCommands", { commands: [
     { command: "previsao", description: "Previsão do dia (ou /previsao 22/11)" },
-    { command: "semana", description: "Faixa e garçons dos próximos 7 dias" },
+    { command: "semana", description: "Faixa e garçons da semana (segunda a domingo)" },
     { command: "pessoas", description: "Quantas pessoas cada prato serve" },
     { command: "atipicos", description: "Dias fora das comparações (eleição, lei seca...)" },
     { command: "meuid", description: "Mostra o seu chat id" }] });
   await tgApi(token, "sendMessage", { chat_id: chat, parse_mode: "HTML", reply_markup: TECLADO_PREVISAO,
-    text: "🌤 <b>Primus Previsão</b>\nTodo dia de casa aberta, às 7h, chega aqui a previsão do dia: clima do almoço, vendas de referência, dias parecidos, eventos na cidade e a leitura do dia.\nToque em <b>🌤 Previsão</b> pra ver a de hoje (ou mande <code>/previsao 22/11</code>) e em <b>🗓 Semana</b> pra faixa e garçons dos próximos 7 dias. Toda segunda às 7h a semana chega sozinha." });
+    text: "🌤 <b>Primus Previsão</b>\nTodo dia de casa aberta, às 7h, chega aqui a previsão do dia: clima do almoço, vendas de referência, dias parecidos, eventos na cidade e a leitura do dia.\nToque em <b>🌤 Previsão</b> pra ver a de hoje (ou mande <code>/previsao 22/11</code>) e em <b>🗓 Semana</b> pra faixa e garçons da semana (segunda a domingo; no domingo, a que vem). Toda segunda às 7h a semana chega sozinha." });
 }
 
 exports.telegramPrevisao = onRequest(
@@ -2508,6 +2530,7 @@ COMO A PREVISÃO DAS 7H É FEITA (pra você explicar acertos e erros)
 - Dias parecidos: candidatos do mesmo dia da semana (ou outros feriados, se o dia é feriado), de qualquer ano. Cada dia é medido pelo DESEMPENHO RELATIVO: quanto vendeu em relação à média do mesmo dia da semana (sem feriado) nas 8 semanas anteriores a ele ("+15%", "−30%"). Pontuação de parecença: chuva no almoço diferente pesa 3, véspera de feriado diferente pesa 3, cada 3°C de diferença pesa 1, fase do mês diferente (1-5, 6-10, 11-20, 21-31) pesa 1, e a idade só desempata (0,3 por ano). Faixa provável = média atual das últimas 8 do dia da semana × desempenho dos 8 dias mais parecidos (percentis 25 a 75). O efeito chuva também é calculado no desempenho relativo, com todo o histórico daquele dia da semana.
 - Dias atípicos (dia_atipico): dias de eleição (1º domingo e último domingo de outubro em anos pares, com lei seca em Cuiabá — a Primus cumpre e perde cliente pra concorrente que vende) e dias marcados pelo dono com /atipico no bot da previsão. Eles ficam FORA da média, dos dias parecidos e do efeito chuva. Ao comparar períodos, avise quando um deles cair no meio e não use como dia normal.
 - Venda agregada (bebida, entrada, sobremesa/sorvete), ticket e "equipe vendendo mais": use vendas_por_categoria numa chamada (ex.: agrupar mes; ou total com dia_semana pra ver as faixas). Lembre que dia cheio vende mais de tudo: compare agregados POR CLIENTE, no mesmo dia da semana.
+- Escala de garçons: regra do dono = cada garçom atende bem até 40 clientes OU R$ 5 mil no dia (o que chegar primeiro), e nunca menos de 2 garçons na casa. A previsão sugere a escala por essa regra, usando o meio da faixa. Use a mesma régua ao debater escala.
 - Projeção de meses (fim de ano, "quanto vamos fechar"): use projetar_meses numa chamada só, com todos os meses pedidos. Ela já soma o realizado com a previsão dos dias que faltam e compara com o mesmo mês do ano passado.
 - Quando o dono pedir faturamento mensal, mostre o TOTAL do mês em R$ (faturamento_total de resumo_periodo agrupado por mes), não a média por dia; se os dias abertos forem bem diferentes, cite isso numa linha.
 - Planeje antes de consultar: perguntas grandes cabem em 1 a 3 consultas. Responda em no máximo ~25 linhas; se o assunto for maior, entregue o principal e ofereça o detalhe.
