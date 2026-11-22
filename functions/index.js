@@ -741,7 +741,8 @@ exports.notificarContagem = onDocumentWritten(
 const BOTAO_DIFERENCA = "\ud83d\udccb Diferen\u00e7a";
 const BOTAO_PREVISAO = "\ud83c\udf24 Previs\u00e3o";
 const TECLADO_AVISOS = { keyboard: [[{ text: BOTAO_DIFERENCA }]], resize_keyboard: true, is_persistent: true };
-const TECLADO_PREVISAO = { keyboard: [[{ text: BOTAO_PREVISAO }]], resize_keyboard: true, is_persistent: true };
+const BOTAO_SEMANA = "🗓 Semana";
+const TECLADO_PREVISAO = { keyboard: [[{ text: BOTAO_PREVISAO }, { text: BOTAO_SEMANA }]], resize_keyboard: true, is_persistent: true };
 const DIAS_SEMANA_PT = ["dom", "seg", "ter", "qua", "qui", "sex", "s\u00e1b"];
 
 async function tgApi(token, metodo, params) {
@@ -1170,6 +1171,7 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
   // Clima
   let climaHoje = null;
   let faixaPrev = null;
+  let fatPorVendRef = null;
   try {
     const c = await climaAtendimento(dia);
     climaHoje = c;
@@ -1277,6 +1279,7 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
     if (comVend.length) {
       const mv = media(comVend.map((d) => hist[d].vendedores));
       const fatPorVend = media(comVend.map((d) => hist[d].total / hist[d].vendedores));
+      fatPorVendRef = fatPorVend;
       partes.push(`🧑‍🍳 <b>Vendedores:</b> média de ${String(Math.round(mv * 10) / 10).replace(".", ",")} ` +
         `${masc(dow) ? "nesses" : "nessas"} ${DIAS_SEMANA_LONGO[dow]}s · ${brl(fatPorVend)} por vendedor`);
     }
@@ -1334,7 +1337,7 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
   }
 
   // Guarda a faixa pra comparar com o realizado (a das 7h é a oficial)
-  if (faixaPrev) {
+  if (faixaPrev && !opcoes.naoGravar) {
     try {
       const ref = db.collection("primus_previsoes").doc(dia);
       const s0 = opcoes.oficial ? null : await ref.get();
@@ -1356,8 +1359,50 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
     }
   }
 
-  return { aberto, texto: partes.join("\n\n") };
+  const garcons = faixaPrev && fatPorVendRef ? Math.max(1, Math.ceil(((faixaPrev.min + faixaPrev.max) / 2) / fatPorVendRef)) : null;
+  return { aberto, texto: partes.join("\n\n"),
+    resumo: { faixa: faixaPrev, clima: climaHoje, garcons, feriado, atipico: atipicoHoje } };
 }
+
+// ---------- previsão da semana (segunda às 7h e /semana) ----------
+// Uma linha por dia: clima, faixa provável e garçons sugeridos
+// (garçons = meio da faixa ÷ faturamento médio por vendedor nas últimas 8 iguais).
+async function montarSemana(inicio) {
+  const linhas = [];
+  let somaMin = 0, somaMax = 0;
+  for (let i = 0; i < 7; i++) {
+    const d = dAdd(inicio, i);
+    const rot = `${DIAS_SEMANA_LONGO[dDow(d)].slice(0, 3)} ${dBR(d)}`;
+    let r;
+    try { r = await montarPrevisao(d, true, { naoGravar: true }); }
+    catch (e) { console.error(`[semana ${d}]`, e.message); linhas.push(`${rot} · ❌ erro`); continue; }
+    if (!r.aberto) { linhas.push(`<i>${rot} · fechado</i>`); continue; }
+    const z = r.resumo || {};
+    const c = z.clima;
+    const icone = c ? c.descricao.split(" ")[0] : "❔";
+    const chuva = c && c.probMax >= 40 ? ` ${c.probMax}%` : "";
+    const temp = c ? ` ${c.tMax}°` : "";
+    const faixa = z.faixa ? `<b>${brl(z.faixa.min)} a ${brl(z.faixa.max)}</b>` : "sem faixa";
+    if (z.faixa) { somaMin += z.faixa.min; somaMax += z.faixa.max; }
+    const g = z.garcons ? ` · 🧑‍🍳 ${z.garcons} ${z.garcons === 1 ? "garçom" : "garçons"}` : "";
+    linhas.push(`${rot} · ${icone}${temp}${chuva} · ${faixa}${g}` +
+      (z.feriado ? `\n   🎉 ${escHtml(z.feriado)}` : "") + (z.atipico ? `\n   ⚠️ ${escHtml(z.atipico)}` : ""));
+  }
+  return `🗓 <b>Previsão da semana — ${dBR(inicio)} a ${dBR(dAdd(inicio, 6))}</b>\n\n${linhas.join("\n")}` +
+    (somaMax ? `\n\n💰 <b>Semana: ${brl(somaMin)} a ${brl(somaMax)}</b>` : "") +
+    `\n<i>Sem eventos nem leitura (vêm na previsão das 7h de cada dia). Clima de mais de 3 dias à frente muda bastante.</i>`;
+}
+
+exports.previsaoSemana = onSchedule(
+  { schedule: "0 7 * * 1", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 300,
+    secrets: [TELEGRAM_PREVISAO_TOKEN, TELEGRAM_CHAT_ID] },
+  async () => {
+    const hoje = hojeCuiaba();
+    try {
+      await enviarTelegram(TELEGRAM_PREVISAO_TOKEN.value(), TELEGRAM_CHAT_ID.value(), await montarSemana(hoje));
+    } catch (e) { console.error(`[semana ${hoje}] erro:`, e); }
+  }
+);
 
 exports.previsaoManha = onSchedule(
   { schedule: "0 7 * * *", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 300,
@@ -1898,6 +1943,14 @@ async function tratarUpdatePrevisao(upd, token, chatPadrao) {
     return;
   }
 
+  if (/^\/semana(@\w+)?$/i.test(texto) || texto === BOTAO_SEMANA) {
+    await tgApi(token, "sendMessage", { chat_id: chat, parse_mode: "HTML", text: "⏳ Montando a semana..." });
+    let txt;
+    try { txt = await montarSemana(hojeCuiaba()); }
+    catch (e) { console.error("[semana] erro:", e); txt = `❌ Erro: ${escHtml(String(e.message || e).slice(0, 200))}`; }
+    await tgApi(token, "sendMessage", { chat_id: chat, parse_mode: "HTML", text: txt });
+    return;
+  }
   const mPrev = texto.match(/^\/previsao(?:@\w+)?\s*(.*)$/i);
   if (texto === BOTAO_PREVISAO || mPrev) {
     const dia = resolverDiaPrevisao(mPrev ? mPrev[1] : "");
@@ -1924,11 +1977,12 @@ async function tratarUpdatePrevisao(upd, token, chatPadrao) {
   // /start ou qualquer outra coisa: explica e (re)mostra o teclado
   await tgApi(token, "setMyCommands", { commands: [
     { command: "previsao", description: "Previsão do dia (ou /previsao 22/11)" },
+    { command: "semana", description: "Faixa e garçons dos próximos 7 dias" },
     { command: "pessoas", description: "Quantas pessoas cada prato serve" },
     { command: "atipicos", description: "Dias fora das comparações (eleição, lei seca...)" },
     { command: "meuid", description: "Mostra o seu chat id" }] });
   await tgApi(token, "sendMessage", { chat_id: chat, parse_mode: "HTML", reply_markup: TECLADO_PREVISAO,
-    text: "🌤 <b>Primus Previsão</b>\nTodo dia de casa aberta, às 7h, chega aqui a previsão do dia: clima do almoço, vendas de referência, dias parecidos, eventos na cidade e a leitura do dia.\nToque em <b>🌤 Previsão</b> pra ver a de hoje, ou mande <code>/previsao 22/11</code>." });
+    text: "🌤 <b>Primus Previsão</b>\nTodo dia de casa aberta, às 7h, chega aqui a previsão do dia: clima do almoço, vendas de referência, dias parecidos, eventos na cidade e a leitura do dia.\nToque em <b>🌤 Previsão</b> pra ver a de hoje (ou mande <code>/previsao 22/11</code>) e em <b>🗓 Semana</b> pra faixa e garçons dos próximos 7 dias. Toda segunda às 7h a semana chega sozinha." });
 }
 
 exports.telegramPrevisao = onRequest(
