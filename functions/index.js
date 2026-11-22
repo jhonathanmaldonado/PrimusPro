@@ -1095,21 +1095,28 @@ function clientesDoDia(produtos, mapa) {
   return { clientes, cobertura: receita ? 1 - receitaSemConfig / receita : 0 };
 }
 
+// O histórico inteiro é lido uma vez e reaproveitado por 2 min (a semana monta 7 previsões seguidas).
+let _memoHist = null;
 async function historicoVendas(ateExclusivo, mapaPessoas) {
-  const snap = await db.collection("primus_vendas")
-    .where(FieldPath.documentId(), "<", ateExclusivo)
-    .select("totais", "vendedores", "vendedoresDetalhado", "produtos")
-    .get();
-  const temMapa = Object.keys(mapaPessoas || {}).length > 0;
+  const chave = JSON.stringify(mapaPessoas || {}).length;
+  if (!_memoHist || _memoHist.chave !== chave || Date.now() - _memoHist.em > 120000) {
+    const snap = await db.collection("primus_vendas")
+      .select("totais", "vendedores", "vendedoresDetalhado", "produtos")
+      .get();
+    const temMapa = Object.keys(mapaPessoas || {}).length > 0;
+    const todos = {};
+    snap.forEach((d) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d.id)) return;
+      const v = d.data() || {};
+      const total = Number((v.totais && v.totais.total) || 0);
+      if (total <= 0) return;
+      const c = temMapa ? clientesDoDia(v.produtos, mapaPessoas) : { clientes: 0, cobertura: 0 };
+      todos[d.id] = { total, vendedores: contarVendedores(v), clientes: c.clientes, cobertura: c.cobertura };
+    });
+    _memoHist = { chave, em: Date.now(), todos };
+  }
   const porDia = {};
-  snap.forEach((d) => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(d.id)) return;
-    const v = d.data() || {};
-    const total = Number((v.totais && v.totais.total) || 0);
-    if (total <= 0) return;
-    const c = temMapa ? clientesDoDia(v.produtos, mapaPessoas) : { clientes: 0, cobertura: 0 };
-    porDia[d.id] = { total, vendedores: contarVendedores(v), clientes: c.clientes, cobertura: c.cobertura };
-  });
+  for (const [d, v] of Object.entries(_memoHist.todos)) if (d < ateExclusivo) porDia[d] = { ...v };
   return porDia;
 }
 
@@ -1370,12 +1377,16 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
 async function montarSemana(inicio) {
   const linhas = [];
   let somaMin = 0, somaMax = 0;
+  const t0 = Date.now();
+  await historicoVendas(dAdd(inicio, 7), await lerPessoasPorProduto());   // carrega o histórico 1x
+  const dias = [...Array(7)].map((_, i) => dAdd(inicio, i));
+  const res = await Promise.all(dias.map((d) => montarPrevisao(d, true, { naoGravar: true }).catch((e) => ({ erro: e }))));
+  console.log(`[semana ${inicio}] montada em ${Math.round((Date.now() - t0) / 1000)}s`);
   for (let i = 0; i < 7; i++) {
-    const d = dAdd(inicio, i);
+    const d = dias[i];
     const rot = `${DIAS_SEMANA_LONGO[dDow(d)].slice(0, 3)} ${dBR(d)}`;
-    let r;
-    try { r = await montarPrevisao(d, true, { naoGravar: true }); }
-    catch (e) { console.error(`[semana ${d}]`, e.message); linhas.push(`${rot} · ❌ erro`); continue; }
+    const r = res[i];
+    if (r.erro) { console.error(`[semana ${d}]`, r.erro.message); linhas.push(`${rot} · ❌ erro`); continue; }
     if (!r.aberto) { linhas.push(`<i>${rot} · fechado</i>`); continue; }
     const z = r.resumo || {};
     const c = z.clima;
@@ -1608,6 +1619,7 @@ async function buscarClimaPeriodo(base, ini, fim) {
   return resumirHorasClima((await buscarJson(url)).hourly || {});
 }
 
+const _climaTentado = {};
 async function garantirClimaHistorico(datas) {
   const col = db.collection("primus_clima");
   const cache = {};
@@ -1615,8 +1627,11 @@ async function garantirClimaHistorico(datas) {
   const snap = await col.where(FieldPath.documentId(), ">=", datas[0]).get();
   snap.forEach((d) => { cache[d.id] = d.data(); });
 
-  const faltam = datas.filter((d) => !cache[d]);
+  // Dia que o Open-Meteo não devolveu não é pedido de novo nesta instância por 30 min
+  // (senão cada previsão baixava 2 anos de clima de novo).
+  const faltam = datas.filter((d) => !cache[d] && !(_climaTentado[d] && Date.now() - _climaTentado[d] < 1800000));
   if (!faltam.length) return cache;
+  faltam.forEach((d) => { _climaTentado[d] = Date.now(); });
   const corte = dAdd(hojeCuiaba(), -7);
   const antigos = faltam.filter((d) => d < corte);
   const recentes = faltam.filter((d) => d >= corte);
