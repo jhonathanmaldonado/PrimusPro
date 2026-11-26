@@ -2698,6 +2698,7 @@ ${quem}
 Hoje é ${DIAS_SEMANA_LONGO[dDow(hoje)]}, ${hoje}. O histórico de vendas vai de janeiro/2020 até ontem:
 - jan/2020 a fev/2024 vem do sistema antigo (Linen): só o faturamento de cada dia (sem produtos por dia, clientes nem vendedores; dias marcados sistema_antigo) e os produtos somados por MÊS (vendas_por_categoria mostra). A casa abriu em jan/2020; em 2020 abria de sexta a domingo, de 2021 a jul/2022 de quinta a domingo, de ago/2022 a fev/2024 de terça a domingo, hoje de quarta a domingo (por isso o número de dias abertos por mês muda muito entre os anos — compare média por dia quando for o caso).
 - mar a mai/2024: sem dados (troca de sistema).
+- O total do Linen e o do Gestor Food usam o MESMO critério (valor com a taxa de atendimento, menos descontos) — o dono confirmou e os números foram conferidos. A troca de sistema não muda o que entra no total: diferença entre anos é crescimento real (ou dias abertos/patamar), não efeito de sistema.
 - jun/2024 em diante: Gestor Food, completo (produtos por dia, vendedores, clientes estimados).
 - Pandemia (18/03 a 31/07/2020 e mar–abr/2021) está marcada como atípica e fica fora das comparações. O patamar de 2020–2021 é bem menor que o de hoje: compare desempenho relativo ou participação, não valores absolutos entre anos distantes.
 
