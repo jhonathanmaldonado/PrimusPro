@@ -1113,6 +1113,17 @@ async function historicoVendas(ateExclusivo, mapaPessoas) {
       const c = temMapa ? clientesDoDia(v.produtos, mapaPessoas) : { clientes: 0, cobertura: 0 };
       todos[d.id] = { total, vendedores: contarVendedores(v), clientes: c.clientes, cobertura: c.cobertura };
     });
+    // Histórico do sistema antigo (Linen, jan/2020 a fev/2024): só o total do dia, sem produtos/vendedores.
+    // Dia marcado como ajuste (lançamento < R$ 500) fica fora. O Primus Pro sempre vence se houver os dois.
+    try {
+      const antigo = await db.collection("primus_vendas_antigo").select("totais", "ajuste").get();
+      antigo.forEach((d) => {
+        const v = d.data() || {};
+        const total = Number((v.totais && v.totais.total) || 0);
+        if (v.ajuste || total <= 0 || todos[d.id]) return;
+        todos[d.id] = { total, vendedores: 0, clientes: 0, cobertura: 0, antigo: true };
+      });
+    } catch (e) { console.error("[histórico antigo]", e.message); }
     _memoHist = { chave, em: Date.now(), todos };
   }
   const porDia = {};
@@ -1143,16 +1154,24 @@ function faseMes(d) {
 const REF_ATIPICOS = () => db.collection("primus_config").doc("dias_atipicos");
 function diasEleicao(ano) {
   if (ano % 2) return {};
+  // 2020: eleição adiada pela pandemia (15/11 e 29/11)
+  if (ano === 2020) return { "2020-11-15": "Eleição (1º turno) — lei seca", "2020-11-29": "Eleição (2º turno) — lei seca" };
   const domingos = [];
   for (let d = 1; d <= 31; d++) { const dt = new Date(Date.UTC(ano, 9, d)); if (dt.getUTCDay() === 0) domingos.push(dIso(dt)); }
   return { [domingos[0]]: "Eleição (1º turno) — lei seca", [domingos[domingos.length - 1]]: "Eleição (2º turno) — lei seca" };
 }
+// Períodos de restrição da pandemia (vendas despencaram nos relatórios do Linen). /normal desfaz dia a dia.
+const PANDEMIA = [
+  ["2020-03-18", "2020-07-31", "Pandemia — restrições (2020)"],
+  ["2021-03-01", "2021-04-30", "Pandemia — 2ª onda (2021)"],
+];
 async function lerDiasAtipicos() {
   let manual = {};
   try { const s = await REF_ATIPICOS().get(); manual = (s.exists && s.data().mapa) || {}; } catch (_) { /* segue só com eleições */ }
   const anoAtual = Number(hojeCuiaba().slice(0, 4));
   const out = {};
-  for (let a = 2024; a <= anoAtual + 1; a++) Object.assign(out, diasEleicao(a));
+  for (let a = 2020; a <= anoAtual + 1; a++) Object.assign(out, diasEleicao(a));
+  for (const [ini, fim, motivo] of PANDEMIA) for (let d = ini; d <= fim; d = dAdd(d, 1)) out[d] = motivo;
   for (const [d, motivo] of Object.entries(manual)) { if (motivo === false) delete out[d]; else out[d] = String(motivo); }
   return out;
 }
@@ -1239,7 +1258,7 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
     // Anos anteriores com histórico (do ano passado pra trás)
     const anoIni = Number(datas[0].slice(0, 4));
     const anosAnt = [];
-    for (let a = ano - 1; a >= anoIni; a--) anosAnt.push(a);
+    for (let a = ano - 1; a >= Math.max(anoIni, ano - 3); a--) anosAnt.push(a);   // últimos 3 anos
     const feriadosAnos = {};
     for (const a of anosAnt) feriadosAnos[a] = await feriadosDoAno(a);
 
@@ -1970,7 +1989,16 @@ async function tratarUpdatePrevisao(upd, token, chatPadrao) {
   }
   if (/^\/atipicos(@\w+)?$/i.test(texto)) {
     const at = await lerDiasAtipicos();
-    const ls = Object.keys(at).sort().map((d) => `• ${DIAS_SEMANA_LONGO[dDow(d)].slice(0, 3)} ${dBRAno(d)} — ${escHtml(at[d])}`);
+    // agrupa dias seguidos com o mesmo motivo (pandemia vira uma linha só)
+    const ls = [];
+    const ds = Object.keys(at).sort();
+    for (let i = 0; i < ds.length; i++) {
+      let j = i;
+      while (j + 1 < ds.length && at[ds[j + 1]] === at[ds[i]] && dAdd(ds[j], 1) === ds[j + 1]) j++;
+      ls.push(j > i ? `• ${dBRAno(ds[i])} a ${dBRAno(ds[j])} — ${escHtml(at[ds[i]])}`
+        : `• ${DIAS_SEMANA_LONGO[dDow(ds[i])].slice(0, 3)} ${dBRAno(ds[i])} — ${escHtml(at[ds[i]])}`);
+      i = j;
+    }
     await tgApi(token, "sendMessage", { chat_id: chat, parse_mode: "HTML",
       text: `⚠️ <b>Dias atípicos</b> (fora das comparações)\n${ls.join("\n") || "nenhum"}` +
         `\n\n<i>Marcar: /atipico 25/10/26 motivo · Desmarcar: /normal 25/10/26</i>` });
@@ -2051,7 +2079,8 @@ exports.telegramPrevisao = onRequest(
 const MODELO_IA = "claude-sonnet-5-5";
 const IA_MAX_HISTORICO = 20;      // mensagens (pergunta + resposta) guardadas
 const IA_MAX_VOLTAS = 12;         // rodadas por pergunta (a última é obrigada a responder, sem ferramenta)
-const IA_MAX_DIAS = 1100;         // maior período que uma ferramenta aceita
+const IA_MAX_DIAS = 2600;
+const LIMITE_ANTIGO = "2024-03-01";  // antes disso, os dias vêm do sistema antigo (Linen)         // maior período que uma ferramenta aceita
 const DIA_ISO = /^\d{4}-\d{2}-\d{2}$/;
 
 // ---------- carga dos dias (vendas + clientes + vendedores + clima + feriado) ----------
@@ -2078,6 +2107,18 @@ async function carregarDiasIA(ini, fim, comProdutos = false) {
       produtos: comProdutos ? (v.produtos || []).map((p) => ({ nome: normProd(p.nome), qtd: Number(p.qtd) || 0, total: Number(p.total) || 0 })) : undefined,
     });
   });
+  if (ini < LIMITE_ANTIGO) {
+    const vistos = new Set(dias.map((x) => x.data));
+    const sa = await db.collection("primus_vendas_antigo")
+      .where(FieldPath.documentId(), ">=", ini).where(FieldPath.documentId(), "<=", fim).get();
+    sa.forEach((d) => {
+      const v = d.data() || {};
+      const total = Number((v.totais && v.totais.total) || 0);
+      if (v.ajuste || total <= 0 || vistos.has(d.id)) return;
+      dias.push({ data: d.id, total, itens: 0, clientes: 0, vendedores: 0, vendedoresDet: [],
+        produtos: comProdutos ? [] : undefined, sistema_antigo: true });
+    });
+  }
   dias.sort((a, b) => a.data.localeCompare(b.data));
   // clima (cache) e feriados
   let clima = {};
@@ -2236,7 +2277,48 @@ async function mapaCategorias(nomes) {
   return { ...mapa, ...novos };
 }
 
+// Grupos do Linen -> categorias da Pri
+function categoriaGrupoLinen(g) {
+  const n = String(g || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+  if (/BEBIDA|SUCO|DRINK/.test(n)) return "bebida";
+  if (/ENTRADA|SALADA/.test(n)) return "entrada";
+  if (/SOBREMESA/.test(n)) return "sobremesa";
+  if (/OUTROS|GERAL|COMPRA|MERCADO/.test(n)) return "outros";
+  return "prato";   // Combinados, Sugestões do Chef, Compartilhados, A la carte, Executivos, Especialidades, Parmegiana...
+}
+async function categoriasMesesAntigos(ini, fim) {
+  const mIni = ini.slice(0, 7), mFim = (fim < LIMITE_ANTIGO ? fim : "2024-02-29").slice(0, 7);
+  const snap = await db.collection("primus_vendas_antigo_mes")
+    .where(FieldPath.documentId(), ">=", mIni).where(FieldPath.documentId(), "<=", mFim).get();
+  const out = [];
+  snap.forEach((d) => {
+    const itens = d.data().itens || [];
+    const tot = itens.reduce((s, x) => s + x.total, 0) || 1;
+    const cat = {}; CATEGORIAS.forEach((c) => (cat[c] = { r: 0, q: 0 }));
+    const grupos = {};
+    itens.forEach((x) => { const c = categoriaGrupoLinen(x.grupo); cat[c].r += x.total; cat[c].q += x.qtd; grupos[x.grupo] = (grupos[x.grupo] || 0) + x.total; });
+    const porCat = {};
+    CATEGORIAS.forEach((c) => { porCat[c] = { faturamento: r0(cat[c].r), participacao: `${r1(cat[c].r / tot * 100)}%`, itens: r0(cat[c].q) }; });
+    out.push({ mes: d.id, faturamento_itens: r0(tot),
+      agregados_participacao: `${r1(AGREGADOS.reduce((s, c) => s + cat[c].r, 0) / tot * 100)}%`,
+      por_categoria: porCat,
+      grupos_do_sistema_antigo: Object.fromEntries(Object.entries(grupos).sort((x, y) => y[1] - x[1]).slice(0, 10).map(([g, v]) => [g, r0(v)])) });
+  });
+  return out.sort((x, y) => x.mes.localeCompare(y.mes));
+}
+
 async function vendasPorCategoria(inp) {
+  if (inp.inicio < LIMITE_ANTIGO) {
+    const antigos = await categoriasMesesAntigos(inp.inicio, inp.fim);
+    const resto = inp.fim >= LIMITE_ANTIGO ? await vendasPorCategoriaDiaria({ ...inp, inicio: inp.inicio < "2024-06-01" ? "2024-06-01" : inp.inicio }) : null;
+    return { meses_sistema_antigo: antigos,
+      obs_sistema_antigo: "Até fev/2024 (sistema Linen) os produtos só existem somados por MÊS e sem clientes: dá pra comparar participação das categorias, não R$ por cliente nem dia da semana. Mar a mai/2024 não têm dados.",
+      ...(resto ? { de_jun_2024_em_diante: resto } : {}) };
+  }
+  return vendasPorCategoriaDiaria(inp);
+}
+
+async function vendasPorCategoriaDiaria(inp) {
   const dias = filtrarDiaSemana(await carregarDiasIA(inp.inicio, inp.fim, true), inp.dia_semana).filter((x) => !x.atipico);
   const nomes = [];
   dias.forEach((x) => (x.produtos || []).forEach((p) => nomes.push(p.nome)));
@@ -2510,7 +2592,11 @@ function promptSistemaIA(nome, ehDono, sobre = SOBRE_PADRAO) {
   const quem = ehDono ? "Você está conversando com o Jhonathan, o dono." : `Você está conversando com ${nome || "alguém da gestão"}, da gestão da Primus (o dono, Jhonathan, liberou o acesso).`;
   return `Você é a Pri, a inteligência artificial da Primus: analista de dados e parceira de decisão da gestão da Primus Peixaria (restaurante de peixes no São Gonçalo Beira Rio, Cuiabá-MT; só almoço, 11h–15h, quarta a domingo e feriados; estacionamento próprio).
 ${quem}
-Hoje é ${DIAS_SEMANA_LONGO[dDow(hoje)]}, ${hoje}. O histórico de vendas vai de junho/2024 até ontem.
+Hoje é ${DIAS_SEMANA_LONGO[dDow(hoje)]}, ${hoje}. O histórico de vendas vai de janeiro/2020 até ontem:
+- jan/2020 a fev/2024 vem do sistema antigo (Linen): só o faturamento de cada dia (sem produtos por dia, clientes nem vendedores; dias marcados sistema_antigo) e os produtos somados por MÊS (vendas_por_categoria mostra). A casa abriu em jan/2020; até jul/2022 abria de quinta a domingo, de ago/2022 a fev/2024 de terça a domingo, hoje de quarta a domingo.
+- mar a mai/2024: sem dados (troca de sistema).
+- jun/2024 em diante: Gestor Food, completo (produtos por dia, vendedores, clientes estimados).
+- Pandemia (18/03 a 31/07/2020 e mar–abr/2021) está marcada como atípica e fica fora das comparações. O patamar de 2020–2021 é bem menor que o de hoje: compare desempenho relativo ou participação, não valores absolutos entre anos distantes.
 
 SOBRE A PRIMUS (diferenciais — use nas análises: público, sazonalidade de turismo, reputação; não estão no banco de dados)
 ${sobre.map((x) => "- " + x).join("\n")}
