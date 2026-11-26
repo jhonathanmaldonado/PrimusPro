@@ -2221,6 +2221,17 @@ const FERRAMENTAS_IA = [
       meses: { type: "array", items: { type: "string" }, description: "meses AAAA-MM (ex.: [\"2026-11\",\"2026-12\"])" },
       detalhar_dias: { type: "boolean", description: "true pra listar a estimativa de cada dia que falta (padrão false)" } },
       required: ["meses"] } },
+  { name: "gerar_grafico",
+    description: "Desenha um gráfico (imagem) e manda no Telegram pro usuário, antes da sua resposta em texto. Use quando o usuário pedir gráfico/imagem/visual, ou quando uma série longa (meses, anos, semanas) fica muito mais clara num gráfico. Passe os números já consultados com as outras ferramentas. Máx. 3 gráficos por resposta. Na resposta em texto, não repita todos os números do gráfico: comente o que importa.",
+    input_schema: { type: "object", properties: {
+      tipo: { type: "string", enum: ["barras", "linhas", "barras_horizontais", "pizza"] },
+      titulo: { type: "string" },
+      rotulos: { type: "array", items: { type: "string" }, description: "eixo X (ex.: meses, anos, dias)" },
+      series: { type: "array", items: { type: "object", properties: {
+        nome: { type: "string" }, valores: { type: "array", items: { type: "number" } } }, required: ["nome", "valores"] },
+        description: "1 a 4 séries; cada uma com um valor por rótulo" },
+      formato: { type: "string", enum: ["reais", "numero", "percentual"], description: "como mostrar os valores (padrão reais)" } },
+      required: ["tipo", "titulo", "rotulos", "series"] } },
   { name: "vendas_por_categoria",
     description: "Vendas por CATEGORIA de produto: prato (principal), entrada, bebida, sobremesa (inclui sorvete), outros. Pra cada grupo (total, mês ou dia da semana): faturamento e participação de cada categoria, R$ e itens por cliente, e os AGREGADOS (entrada + bebida + sobremesa) por cliente. No modo total traz também os dias divididos em 4 faixas de agregados por cliente, com faturamento, clientes, ticket e vendedores médios de cada faixa — pra ver se dia de equipe vendendo mais agregados fatura mais. Use pra perguntas de venda agregada, bebida, entrada, sobremesa, sorvete, ticket.",
     input_schema: { type: "object", properties: {
@@ -2275,6 +2286,97 @@ async function mapaCategorias(nomes) {
   }
   if (Object.keys(novos).length) await REF_CATEGORIAS().set({ mapa: novos }, { merge: true });
   return { ...mapa, ...novos };
+}
+
+// ---------- áudio -> texto (Google Speech-to-Text, mesma conta do Firebase; sem chave nova) ----------
+// Precisa da "Cloud Speech-to-Text API" ativada no projeto. Custo: 60 min/mês grátis, depois ~US$ 0,024/min.
+const AUDIO_MAX_SEG = 300;
+async function tokenGoogle() {
+  const r = await fetch("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+    { headers: { "Metadata-Flavor": "Google" }, signal: AbortSignal.timeout(10000) });
+  if (!r.ok) throw new Error(`token do Google: ${r.status}`);
+  return (await r.json()).access_token;
+}
+async function transcreverAudio(tokenTg, arq) {
+  const dur = Number(arq.duration) || 0;
+  if (dur > AUDIO_MAX_SEG) throw new Error(`áudio de ${Math.round(dur / 60)} min; o limite é ${AUDIO_MAX_SEG / 60} min`);
+  const rf = await fetch(`https://api.telegram.org/bot${tokenTg}/getFile`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ file_id: arq.file_id }), signal: AbortSignal.timeout(20000) });
+  const f = await rf.json();
+  const caminho = f && f.ok && f.result && f.result.file_path;
+  if (!caminho) throw new Error("não consegui baixar o áudio do Telegram");
+  const bin = await fetch(`https://api.telegram.org/file/bot${tokenTg}/${caminho}`, { signal: AbortSignal.timeout(30000) });
+  const b64 = Buffer.from(await bin.arrayBuffer()).toString("base64");
+  const gtok = await tokenGoogle();
+  const H = { Authorization: `Bearer ${gtok}`, "Content-Type": "application/json" };
+  const corpo = (modelo) => JSON.stringify({ audio: { content: b64 }, config: {
+    encoding: "OGG_OPUS", sampleRateHertz: 48000, languageCode: "pt-BR", enableAutomaticPunctuation: true,
+    ...(modelo ? { model: modelo } : {}),
+    speechContexts: [{ phrases: ["Primus", "Pri", "garçom", "garçons", "faturamento", "ticket", "Hotel Fazenda", "Gestor Food", "Linen"] }] } });
+  const pedir = async (modelo) => {
+    if (dur <= 55) {
+      const r = await fetch("https://speech.googleapis.com/v1/speech:recognize", { method: "POST", headers: H, body: corpo(modelo), signal: AbortSignal.timeout(60000) });
+      const j = await r.json();
+      if (!r.ok) throw new Error((j.error && j.error.message) || `Speech ${r.status}`);
+      return j;
+    }
+    const r = await fetch("https://speech.googleapis.com/v1/speech:longrunningrecognize", { method: "POST", headers: H, body: corpo(modelo), signal: AbortSignal.timeout(60000) });
+    const op = await r.json();
+    if (!r.ok) throw new Error((op.error && op.error.message) || `Speech ${r.status}`);
+    for (let i = 0; i < 60; i++) {
+      await new Promise((ok) => setTimeout(ok, 2000));
+      const g = await fetch(`https://speech.googleapis.com/v1/operations/${op.name}`, { headers: H, signal: AbortSignal.timeout(20000) });
+      const gj = await g.json();
+      if (gj.done) { if (gj.error) throw new Error(gj.error.message); return gj.response || {}; }
+    }
+    throw new Error("a transcrição demorou demais");
+  };
+  let j;
+  try { j = await pedir("latest_long"); }
+  catch (e) { console.log("[IA] latest_long falhou, tentando modelo padrão:", e.message); j = await pedir(null); }
+  const texto = (j.results || []).map((x) => (x.alternatives && x.alternatives[0] && x.alternatives[0].transcript) || "").join(" ").replace(/\s+/g, " ").trim();
+  try {
+    const { FieldValue } = require("firebase-admin/firestore");
+    await db.collection("primus_ia_uso").doc(hojeCuiaba()).set({ audioSeg: FieldValue.increment(dur), audios: FieldValue.increment(1) }, { merge: true });
+  } catch (_) { /* custo é só informativo */ }
+  return texto;
+}
+
+// ---------- gráficos da Pri (QuickChart: recebe só os números do gráfico e devolve a imagem) ----------
+const CORES_GRAF = ["#7A1F38", "#E9A93A", "#5B7DB1", "#8A8A8A"];
+async function gerarGraficoIA(inp, ctx) {
+  if (!ctx.token || !ctx.chat) return { ok: false, erro: "sem chat pra enviar" };
+  if (ctx.enviados >= 3) return { ok: false, erro: "limite de 3 gráficos por resposta" };
+  const rot = (inp.rotulos || []).map(String).slice(0, 60);
+  const series = (inp.series || []).slice(0, 4).map((x) => ({ nome: String(x.nome || ""), valores: (x.valores || []).slice(0, rot.length).map(Number) }));
+  if (!rot.length || !series.length) return { ok: false, erro: "faltam rótulos ou séries" };
+  const tipo = { barras: "bar", linhas: "line", barras_horizontais: "horizontalBar", pizza: "pie" }[inp.tipo] || "bar";
+  const fmt = inp.formato || "reais";
+  const fmtJs = fmt === "percentual" ? "function(v){return (Math.round(v*10)/10).toLocaleString('pt-BR')+'%'}"
+    : fmt === "numero" ? "function(v){return Math.round(v).toLocaleString('pt-BR')}"
+      : "function(v){return v>=1000?'R$ '+(Math.round(v/100)/10).toLocaleString('pt-BR')+' mil':'R$ '+Math.round(v).toLocaleString('pt-BR')}";
+  const pizza = tipo === "pie";
+  const datasets = series.map((x, i) => ({ label: x.nome, data: x.valores, fill: false, borderWidth: tipo === "line" ? 3 : 1, lineTension: 0.2,
+    backgroundColor: pizza ? rot.map((_, k) => CORES_GRAF[k % 4]) : CORES_GRAF[i % 4], borderColor: pizza ? "#fff" : CORES_GRAF[i % 4] }));
+  const poucos = rot.length * series.length <= 24;
+  const eixo = pizza ? "" : `scales:{${tipo === "horizontalBar" ? "xAxes" : "yAxes"}:[{ticks:{beginAtZero:true,callback:${fmtJs}}}]},`;
+  const chart = `{type:'${tipo}',data:${JSON.stringify({ labels: rot, datasets })},options:{` +
+    `title:{display:true,text:${JSON.stringify(String(inp.titulo || "").slice(0, 120))},fontSize:18,fontColor:'#333'},` +
+    `legend:{display:${series.length > 1 || pizza}},${eixo}` +
+    `plugins:{datalabels:{display:${poucos},anchor:'end',align:'${tipo === "horizontalBar" ? "right" : "top"}',color:'#333',font:{size:11},formatter:${fmtJs}}}}}`;
+  const r = await fetch("https://quickchart.io/chart", { method: "POST", signal: AbortSignal.timeout(30000),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chart, width: 900, height: 500, backgroundColor: "white", format: "png", devicePixelRatio: 2 }) });
+  if (!r.ok) throw new Error(`QuickChart ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  const png = Buffer.from(await r.arrayBuffer());
+  const form = new FormData();
+  form.append("chat_id", ctx.chat);
+  form.append("photo", new Blob([png], { type: "image/png" }), "grafico.png");
+  const t = await fetch(`https://api.telegram.org/bot${ctx.token}/sendPhoto`, { method: "POST", body: form, signal: AbortSignal.timeout(30000) });
+  const tj = await t.json();
+  if (!tj.ok) throw new Error(`Telegram: ${tj.description}`);
+  ctx.enviados++;
+  return { ok: true, enviado: true, observacao: "Gráfico já está no chat. Comente o que importa, sem repetir todos os números." };
 }
 
 // Grupos do Linen -> categorias da Pri
@@ -2447,7 +2549,8 @@ async function projetarMeses(meses, detalhar) {
     observacao: "Estimativa sem clima nem eventos (que só existem até ~16 dias à frente). A faixa usa o crescimento de 4, 8 e 12 semanas; dias sem equivalente no ano passado usam ±15% da média recente." };
 }
 
-async function executarFerramentaIA(nome, inp) {
+async function executarFerramentaIA(nome, inp, ctx = {}) {
+  if (nome === "gerar_grafico") return gerarGraficoIA(inp, ctx);
   const lim = (n, d) => Math.max(1, Math.min(Number(n) || d, 50));
   if (nome === "resumo_periodo") {
     const dias = filtrarDiaSemana(await carregarDiasIA(inp.inicio, inp.fim), inp.dia_semana);
@@ -2593,7 +2696,7 @@ function promptSistemaIA(nome, ehDono, sobre = SOBRE_PADRAO) {
   return `Você é a Pri, a inteligência artificial da Primus: analista de dados e parceira de decisão da gestão da Primus Peixaria (restaurante de peixes no São Gonçalo Beira Rio, Cuiabá-MT; só almoço, 11h–15h, quarta a domingo e feriados; estacionamento próprio).
 ${quem}
 Hoje é ${DIAS_SEMANA_LONGO[dDow(hoje)]}, ${hoje}. O histórico de vendas vai de janeiro/2020 até ontem:
-- jan/2020 a fev/2024 vem do sistema antigo (Linen): só o faturamento de cada dia (sem produtos por dia, clientes nem vendedores; dias marcados sistema_antigo) e os produtos somados por MÊS (vendas_por_categoria mostra). A casa abriu em jan/2020; até jul/2022 abria de quinta a domingo, de ago/2022 a fev/2024 de terça a domingo, hoje de quarta a domingo.
+- jan/2020 a fev/2024 vem do sistema antigo (Linen): só o faturamento de cada dia (sem produtos por dia, clientes nem vendedores; dias marcados sistema_antigo) e os produtos somados por MÊS (vendas_por_categoria mostra). A casa abriu em jan/2020; em 2020 abria de sexta a domingo, de 2021 a jul/2022 de quinta a domingo, de ago/2022 a fev/2024 de terça a domingo, hoje de quarta a domingo (por isso o número de dias abertos por mês muda muito entre os anos — compare média por dia quando for o caso).
 - mar a mai/2024: sem dados (troca de sistema).
 - jun/2024 em diante: Gestor Food, completo (produtos por dia, vendedores, clientes estimados).
 - Pandemia (18/03 a 31/07/2020 e mar–abr/2021) está marcada como atípica e fica fora das comparações. O patamar de 2020–2021 é bem menor que o de hoje: compare desempenho relativo ou participação, não valores absolutos entre anos distantes.
@@ -2616,6 +2719,7 @@ COMO A PREVISÃO DAS 7H É FEITA (pra você explicar acertos e erros)
 - Dias parecidos: candidatos do mesmo dia da semana (ou outros feriados, se o dia é feriado), de qualquer ano. Cada dia é medido pelo DESEMPENHO RELATIVO: quanto vendeu em relação à média do mesmo dia da semana (sem feriado) nas 8 semanas anteriores a ele ("+15%", "−30%"). Pontuação de parecença: chuva no almoço diferente pesa 3, véspera de feriado diferente pesa 3, cada 3°C de diferença pesa 1, fase do mês diferente (1-5, 6-10, 11-20, 21-31) pesa 1, e a idade só desempata (0,3 por ano). Faixa provável = média atual das últimas 8 do dia da semana × desempenho dos 8 dias mais parecidos (percentis 25 a 75). O efeito chuva também é calculado no desempenho relativo, com todo o histórico daquele dia da semana.
 - Dias atípicos (dia_atipico): dias de eleição (1º domingo e último domingo de outubro em anos pares, com lei seca em Cuiabá — a Primus cumpre e perde cliente pra concorrente que vende) e dias marcados pelo dono com /atipico no bot da previsão. Eles ficam FORA da média, dos dias parecidos e do efeito chuva. Ao comparar períodos, avise quando um deles cair no meio e não use como dia normal.
 - Venda agregada (bebida, entrada, sobremesa/sorvete), ticket e "equipe vendendo mais": use vendas_por_categoria numa chamada (ex.: agrupar mes; ou total com dia_semana pra ver as faixas). Lembre que dia cheio vende mais de tudo: compare agregados POR CLIENTE, no mesmo dia da semana.
+- Gráficos: quando pedirem gráfico/imagem, ou quando uma série longa ficar mais clara desenhada, use gerar_grafico (depois de consultar os números). O usuário pode mandar áudio: chega transcrito; se a transcrição parecer estranha, confirme o que ele quis dizer antes de analisar.
 - Escala de garçons: regra do dono = cada garçom atende bem até 40 clientes OU R$ 5 mil no dia (o que chegar primeiro), e nunca menos de 2 garçons na casa. A previsão sugere a escala por essa regra, usando o meio da faixa. Use a mesma régua ao debater escala.
 - Projeção de meses (fim de ano, "quanto vamos fechar"): use projetar_meses numa chamada só, com todos os meses pedidos. Ela já soma o realizado com a previsão dos dias que faltam e compara com o mesmo mês do ano passado.
 - Quando o dono pedir faturamento mensal, mostre o TOTAL do mês em R$ (faturamento_total de resumo_periodo agrupado por mes), não a média por dia; se os dias abertos forem bem diferentes, cite isso numa linha.
@@ -2649,6 +2753,7 @@ async function chamarClaudeIA(apiKey, messages, sistema, semFerramenta = false) 
 }
 
 async function responderIA(chat, pergunta, token, apiKey, sistema) {
+  const ctxGraf = { token, chat, enviados: 0 };
   const ref = db.collection("primus_ia_conversa").doc(chat);
   const s = await ref.get();
   const historico = (s.exists && s.data().mensagens) || [];
@@ -2672,7 +2777,7 @@ async function responderIA(chat, pergunta, token, apiKey, sistema) {
         uso.ferramentas++;
         let conteudo, erro = false;
         try {
-          conteudo = JSON.stringify(await executarFerramentaIA(u.name, u.input || {}));
+          conteudo = JSON.stringify(await executarFerramentaIA(u.name, u.input || {}, ctxGraf));
         } catch (e) {
           conteudo = `Erro: ${e.message}`; erro = true;
         }
@@ -2733,7 +2838,7 @@ async function tratarUpdateIA(upd, token, chatDono, apiKey) {
   const msg = upd.message;
   if (!msg || !msg.chat) return;
   const chat = String(msg.chat.id);
-  const texto = (msg.text || "").trim();
+  let texto = (msg.text || "").trim();
   const nome = (msg.from && msg.from.first_name) || "";
   const ehDono = chat === String(chatDono);
 
@@ -2825,8 +2930,24 @@ async function tratarUpdateIA(upd, token, chatDono, apiKey) {
     }
   }
 
+  const audio = msg.voice || (msg.audio && /ogg|opus/i.test(msg.audio.mime_type || "") ? msg.audio : null);
+  if (!texto && audio) {
+    await tgApi(token, "sendChatAction", { chat_id: chat, action: "typing" });
+    try {
+      texto = await transcreverAudio(token, audio);
+    } catch (e) {
+      console.error("[IA] transcrição falhou:", e);
+      await tgApi(token, "sendMessage", { chat_id: chat, text: `🎙 Não consegui entender o áudio (${String(e.message || e).slice(0, 120)}). Tenta de novo ou manda por escrito?` });
+      return;
+    }
+    if (!texto) {
+      await tgApi(token, "sendMessage", { chat_id: chat, text: "🎙 Não entendi nada nesse áudio. Tenta de novo, mais perto do microfone?" });
+      return;
+    }
+    await tgApi(token, "sendMessage", { chat_id: chat, parse_mode: "HTML", text: `🎙 <i>Entendi:</i> ${escHtml(texto)}` });
+  }
   if (!texto) {
-    await tgApi(token, "sendMessage", { chat_id: chat, text: "Por enquanto eu só entendo texto. 🙂" });
+    await tgApi(token, "sendMessage", { chat_id: chat, text: "Eu entendo texto e áudio (mensagem de voz). 🙂" });
     return;
   }
   if (/^\/(start|ajuda)(@\w+)?$/i.test(texto)) {
@@ -2841,7 +2962,7 @@ async function tratarUpdateIA(upd, token, chatDono, apiKey) {
       { command: "custos", description: "Quanto a I.A. gastou no mês (ou /custos 10/2026)" },
       { command: "ajuda", description: "Como usar" }] });
     await tgApi(token, "sendMessage", { chat_id: chat, text:
-      "🧠 Oi, eu sou a Pri, a inteligência artificial da Primus!\n\nSou sua analista. Tenho acesso (só leitura) às vendas desde jun/2024: faturamento, clientes, vendedores, produtos, clima e previsões.\n\n" +
+      "🧠 Oi, eu sou a Pri, a inteligência artificial da Primus!\n\nSou sua analista. Tenho acesso (só leitura) às vendas desde 2020: faturamento, clientes, vendedores, produtos, clima e previsões.\nPode me mandar mensagem de voz 🎙 e pedir gráfico 📊.\n\n" +
       "Pergunte ou debata comigo, por exemplo:\n• Como foi novembro x novembro do ano passado?\n• Qual prato mais cresceu nos últimos 3 meses?\n• Vale chamar mais um vendedor no domingo?\n\n/nova começa uma conversa do zero." });
     return;
   }
@@ -2925,6 +3046,7 @@ async function conferirRealizado(dia, vendasDia, token, chatPadrao) {
 // Preços do Claude Sonnet 5.5 em US$ por milhão de tokens; busca na web por unidade.
 // Se a Anthropic mudar o preço, atualizar aqui. Valor oficial: Console → Gastos e uso.
 const PRECO_IA = { entrada: 2, saida: 10, cacheLeitura: 0.20, cacheEscrita: 2.50, busca: 0.01 };
+const PRECO_AUDIO_MIN = 0.024;   // Google Speech-to-Text, por minuto, depois de 60 min/mês grátis
 const usd = (v) => "US$ " + (v || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const reais = (v) => "R$ " + (v || 0).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -2939,7 +3061,7 @@ async function cotacaoDolar() {
 async function somarCustos(ini, fim) {
   const porId = (col) => db.collection(col).where(FieldPath.documentId(), ">=", ini).where(FieldPath.documentId(), "<=", fim).get();
   const [sPri, sPrev, sGmn] = await Promise.all([porId("primus_ia_uso"), porId("primus_previsoes"), porId("primus_gmn_uso")]);
-  const pri = { perguntas: 0, usd: 0 }, prev = { dias: 0, buscas: 0, usd: 0 }, gmn = { chamadas: 0, usd: 0 };
+  const pri = { perguntas: 0, usd: 0 }, prev = { dias: 0, buscas: 0, usd: 0 }, gmn = { chamadas: 0, usd: 0 }, audio = { audios: 0, seg: 0, usd: 0 };
   sGmn.forEach((d) => {
     const u = d.data() || {};
     gmn.chamadas += u.chamadas || 0;
@@ -2948,6 +3070,8 @@ async function somarCustos(ini, fim) {
   sPri.forEach((d) => {
     const u = d.data() || {};
     pri.perguntas += u.perguntas || 0;
+    audio.audios += u.audios || 0;
+    audio.seg += u.audioSeg || 0;
     pri.usd += ((u.entrada || 0) * PRECO_IA.entrada + (u.saida || 0) * PRECO_IA.saida +
       (u.cache || 0) * PRECO_IA.cacheLeitura + (u.cacheEscrita || 0) * PRECO_IA.cacheEscrita) / 1e6;
   });
@@ -2958,7 +3082,9 @@ async function somarCustos(ini, fim) {
     prev.buscas += u.buscas || 0;
     prev.usd += ((u.entrada || 0) * PRECO_IA.entrada + (u.saida || 0) * PRECO_IA.saida) / 1e6 + (u.buscas || 0) * PRECO_IA.busca;
   });
-  return { pri, prev, gmn, total: pri.usd + prev.usd + gmn.usd };
+  // Speech-to-Text: 60 min grátis por mês (aproximação: aplica a franquia no período consultado)
+  audio.usd = Math.max(0, audio.seg / 60 - 60) * PRECO_AUDIO_MIN;
+  return { pri, prev, gmn, audio, total: pri.usd + prev.usd + gmn.usd + audio.usd };
 }
 
 // Texto do /custos e do resumo de segunda. Sem período: mês atual até hoje, com projeção.
@@ -2975,6 +3101,7 @@ async function textoCustos(ini, fim) {
     `🧠 Pri: ${c.pri.perguntas} pergunta(s) · ${usd(c.pri.usd)}`,
     `🌤 Previsão: ${c.prev.dias} dia(s) · ${c.prev.buscas} busca(s) na web · ${usd(c.prev.usd)}`,
     `⭐ Avaliações do Google: ${c.gmn.chamadas} sugestão(ões) de resposta · ${usd(c.gmn.usd)}`,
+    ...(c.audio.audios ? [`🎙 Áudios: ${c.audio.audios} · ${Math.round(c.audio.seg / 6) / 10} min · ${c.audio.usd ? usd(c.audio.usd) : "grátis (até 60 min/mês)"}`] : []),
     `Total: ${usd(c.total)}${emReais(c.total)}`,
   ];
   if (mesAtual) {
