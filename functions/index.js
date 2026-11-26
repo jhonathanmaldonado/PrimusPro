@@ -1728,7 +1728,10 @@ function blocoDiasParecidos({ dia, dow, feriado, climaHoje, hist, climaHist, tod
   if (ultimas.length < 3) return null;
   const baseHoje = media(ultimas.map((x) => hist[x].total));
 
-  const candidatos = Object.keys(hist).filter((d) => d < dia && tipo(d) && climaHist[d] && razao(d) !== null);
+  // Dia que vendeu menos de 35% ou mais de 2,5x da sua época é anormal (fechou cedo, problema no sistema...):
+  // não serve de "dia parecido" nem pro efeito chuva. Se o dono souber o motivo, marca com /atipico.
+  const normalRazao = (d) => { const r = razao(d); return r !== null && r >= 0.35 && r <= 2.5; };
+  const candidatos = Object.keys(hist).filter((d) => d < dia && tipo(d) && climaHist[d] && normalRazao(d));
   if (candidatos.length < 3) return null;
 
   const idadeAnos = (d) => (dParse(dia) - dParse(d)) / (365 * 86400000);
@@ -1763,7 +1766,7 @@ function blocoDiasParecidos({ dia, dow, feriado, climaHoje, hist, climaHist, tod
     (efeitoAtipico !== null && efeitoAtipico !== undefined ? `; ajustada pelo dia atípico: ${Math.round(efeitoAtipico * 100)}%` : "") + `)</i>`;
 
   // Efeito chuva: todo o histórico desse dia da semana, comparando desempenho relativo
-  const doDia = Object.keys(hist).filter((d) => d < dia && dDow(d) === dow && !todosFeriados[d] && climaHist[d] && razao(d) !== null);
+  const doDia = Object.keys(hist).filter((d) => d < dia && dDow(d) === dow && !todosFeriados[d] && climaHist[d] && normalRazao(d));
   const comChuva = doDia.filter((d) => climaHist[d].chuva).map(razao);
   const semChuva = doDia.filter((d) => !climaHist[d].chuva).map(razao);
   if (comChuva.length >= 3 && semChuva.length >= 3) {
