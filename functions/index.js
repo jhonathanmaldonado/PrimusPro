@@ -143,15 +143,34 @@ function extrairEstoque(contagem) {
 
 async function enviarTelegramPara(token, chatId, texto) {
   if (!token || !chatId) { console.error("[telegram] token/chatId ausente (secrets)"); return; }
-  try {
-    const resp = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text: texto, parse_mode: "HTML" }),
-    });
-    if (!resp.ok) console.error("[telegram] falha:", resp.status, await resp.text().catch(() => ""));
-  } catch (e) {
-    console.error("[telegram] erro de rede:", e);
+  // Telegram aceita até 4096 caracteres: mensagem maior é dividida nos parágrafos.
+  const partes = [];
+  let atual = "";
+  for (const bloco of String(texto).split("\n\n")) {
+    const add = atual ? atual + "\n\n" + bloco : bloco;
+    if (add.length <= 3900) { atual = add; continue; }
+    if (atual) partes.push(atual);
+    atual = bloco.length <= 3900 ? bloco : bloco.slice(0, 3900);
+  }
+  if (atual) partes.push(atual);
+  for (const parte of partes) {
+    try {
+      const resp = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(20000),
+        body: JSON.stringify({ chat_id: chatId, text: parte, parse_mode: "HTML" }),
+      });
+      if (resp.ok) continue;
+      const erro = await resp.text().catch(() => "");
+      console.error("[telegram] falha:", resp.status, erro);
+      // HTML inválido (ex.: "<" num nome de evento): manda sem formatação pra não perder a mensagem
+      const plano = parte.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+      await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(20000),
+        body: JSON.stringify({ chat_id: chatId, text: plano.slice(0, 4000) }),
+      });
+    } catch (e) {
+      console.error("[telegram] erro de rede:", e);
+    }
   }
 }
 
@@ -969,10 +988,14 @@ const dBR = (s) => { const p = s.split("-"); return `${p[2]}/${p[1]}`; };
 const dBRAno = (s) => { const p = s.split("-"); return `${p[2]}/${p[1]}/${p[0].slice(2)}`; };
 const brl = (v) => "R$ " + Math.round(v || 0).toLocaleString("pt-BR");
 
+function horaCuiaba() {
+  return Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Cuiaba", hour: "numeric", hour12: false }).format(new Date())) % 24;
+}
 function resolverDiaPrevisao(arg) {
   const a = String(arg || "").trim().toLowerCase();
   const hoje = hojeCuiaba();
-  if (!a || a === "hoje") return hoje;
+  if (!a) return horaCuiaba() >= 15 ? dAdd(hoje, 1) : hoje;   // depois das 15h o botão mostra amanhã
+  if (a === "hoje") return hoje;
   if (a === "amanha" || a === "amanhã") return dAdd(hoje, 1);
   if (/^\d{4}-\d{2}-\d{2}$/.test(a)) return a;
   const m = a.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
@@ -1439,11 +1462,11 @@ async function montarSemana(inicio) {
   }
   return `🗓 <b>Previsão da semana — ${dBR(inicio)} a ${dBR(dAdd(inicio, 6))}</b>\n\n${linhas.join("\n")}` +
     (somaMax ? `\n\n💰 <b>Semana: ${brl(somaMin)} a ${brl(somaMax)}</b>` : "") +
-    `\n<i>Sem eventos nem leitura (vêm na previsão das 7h de cada dia). Clima de mais de 3 dias à frente muda bastante.</i>`;
+    `\n<i>Sem eventos nem leitura (vêm na previsão das 16h da véspera de cada dia). Clima de mais de 3 dias à frente muda bastante.</i>`;
 }
 
 exports.previsaoSemana = onSchedule(
-  { schedule: "0 7 * * 1", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 300,
+  { schedule: "0 7 * * 1", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 540,
     secrets: [TELEGRAM_PREVISAO_TOKEN, TELEGRAM_CHAT_ID] },
   async () => {
     const hoje = hojeCuiaba();
@@ -1453,11 +1476,13 @@ exports.previsaoSemana = onSchedule(
   }
 );
 
+// Roda às 16h e manda a previsão do DIA SEGUINTE (o dono pediu pra receber na véspera).
+// O nome previsaoManha ficou só pra não ter que apagar/recriar a função no deploy.
 exports.previsaoManha = onSchedule(
-  { schedule: "0 7 * * *", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 300,
+  { schedule: "0 16 * * *", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 540,
     secrets: [TELEGRAM_PREVISAO_TOKEN, TELEGRAM_CHAT_ID, ANTHROPIC_API_KEY] },
   async () => {
-    const dia = hojeCuiaba();
+    const dia = dAdd(hojeCuiaba(), 1);
     try {
       const { aberto, texto } = await montarPrevisao(dia, false, { apiKey: ANTHROPIC_API_KEY.value(), usarCache: false, oficial: true });
       if (!aberto) { console.log(`[previsao ${dia}] casa fechada — não envia`); return; }
@@ -1809,15 +1834,18 @@ function extrairJson(texto) {
   throw new Error("sem JSON válido");
 }
 
-async function chamarClaude(apiKey, prompt, comBusca = true) {
+async function chamarClaude(apiKey, prompt, comBusca = true, prazo = Date.now() + 150000) {
   const tools = comBusca ? [{ type: "web_search_20250305", name: "web_search", max_uses: 4,
     user_location: { type: "approximate", city: "Cuiabá", region: "Mato Grosso", country: "BR", timezone: "America/Cuiaba" } }] : undefined;
   const messages = [{ role: "user", content: prompt }];
   let uso = { entrada: 0, saida: 0, buscas: 0 };
   for (let volta = 0; volta < 3; volta++) {
+    // Prazo total: a previsão nunca pode passar do tempo da função (senão ela morre e não chega nada)
+    const resta = prazo - Date.now();
+    if (resta < 8000) throw new Error("sem tempo pra esperar o Claude");
     const r = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
-      signal: AbortSignal.timeout(150000),
+      signal: AbortSignal.timeout(Math.min(150000, resta)),
       headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({ model: MODELO_CLAUDE, max_tokens: 4000, ...(tools ? { tools } : {}), messages }),
     });
@@ -1867,10 +1895,11 @@ Seja breve fora do JSON (no máximo 2 frases sobre a pesquisa). No final da resp
   const normalizar = (j) => ({ eventos: Array.isArray(j.eventos) ? j.eventos.slice(0, 6) : [],
     leitura: Array.isArray(j.leitura) ? j.leitura.map(String).filter(Boolean) : String(j.leitura || "") });
   let ia = null, bruto = "";
+  const t0 = Date.now();   // orçamento: busca até 150s, reorganizar até 190s, leitura sem eventos até 230s
 
   // 1) busca + leitura
   try {
-    const r = await chamarClaude(apiKey, prompt, true);
+    const r = await chamarClaude(apiKey, prompt, true, t0 + 150000);
     somar(r.uso); bruto = r.texto;
     ia = normalizar(extrairJson(r.texto));
   } catch (e) {
@@ -1882,7 +1911,7 @@ Seja breve fora do JSON (no máximo 2 frases sobre a pesquisa). No final da resp
       const r = await chamarClaude(apiKey,
         `Reorganize o texto abaixo (pesquisa de eventos e leitura do dia de um restaurante) em APENAS este JSON, sem nenhum texto fora dele:\n` +
         `{"eventos":[{"nome":"","quando":"","local":"","impacto":"positivo|negativo|neutro","motivo":""}],"leitura":["tópico 1","tópico 2"]}\n` +
-        `Se o texto não tiver leitura, escreva 3 a 6 tópicos curtos usando só estes fatos:\n${fatos}\n\nTEXTO:\n${bruto.slice(-6000)}`, false);
+        `Se o texto não tiver leitura, escreva 3 a 6 tópicos curtos usando só estes fatos:\n${fatos}\n\nTEXTO:\n${bruto.slice(-6000)}`, false, t0 + 190000);
       somar(r.uso);
       ia = normalizar(extrairJson(r.texto));
     } catch (e) {
@@ -1896,7 +1925,7 @@ Seja breve fora do JSON (no máximo 2 frases sobre a pesquisa). No final da resp
       const r = await chamarClaude(apiKey,
         `Você ajuda o dono da Primus Peixaria (restaurante de peixes em Cuiabá, só almoço). Escreva a leitura do dia em 3 a 6 tópicos curtos, ` +
         `tom direto de dono pra dono, usando SOMENTE os números destes fatos (não crie números). Não comente eventos da cidade.\n` +
-        `Responda APENAS com o JSON {"leitura":["tópico 1","tópico 2"]}\n\nFATOS:\n${fatos}`, false);
+        `Responda APENAS com o JSON {"leitura":["tópico 1","tópico 2"]}\n\nFATOS:\n${fatos}`, false, Math.max(t0 + 230000, Date.now() + 40000));
       somar(r.uso);
       leitura = normalizar(extrairJson(r.texto)).leitura;
     } catch (e) {
@@ -2016,7 +2045,7 @@ async function tratarUpdatePrevisao(upd, token, chatPadrao) {
     const segunda = dw === 0 ? dAdd(hj, 1) : dAdd(hj, 1 - dw);
     try { txt = await montarSemana(segunda); }
     catch (e) { console.error("[semana] erro:", e); txt = `❌ Erro: ${escHtml(String(e.message || e).slice(0, 200))}`; }
-    await tgApi(token, "sendMessage", { chat_id: chat, parse_mode: "HTML", text: txt });
+    await enviarTelegramPara(token, chat, txt);
     return;
   }
   const mPrev = texto.match(/^\/previsao(?:@\w+)?\s*(.*)$/i);
@@ -2038,7 +2067,7 @@ async function tratarUpdatePrevisao(upd, token, chatPadrao) {
       console.error(`[previsao ${dia}] erro:`, e);
       resposta = `\u274c Erro ao montar a previs\u00e3o: ${escHtml(String(e.message || e).slice(0, 200))}`;
     }
-    await tgApi(token, "sendMessage", { chat_id: chat, parse_mode: "HTML", text: resposta });
+    await enviarTelegramPara(token, chat, resposta);
     return;
   }
 
@@ -2050,11 +2079,11 @@ async function tratarUpdatePrevisao(upd, token, chatPadrao) {
     { command: "atipicos", description: "Dias fora das comparações (eleição, lei seca...)" },
     { command: "meuid", description: "Mostra o seu chat id" }] });
   await tgApi(token, "sendMessage", { chat_id: chat, parse_mode: "HTML", reply_markup: TECLADO_PREVISAO,
-    text: "🌤 <b>Primus Previsão</b>\nTodo dia de casa aberta, às 7h, chega aqui a previsão do dia: clima do almoço, vendas de referência, dias parecidos, eventos na cidade e a leitura do dia.\nToque em <b>🌤 Previsão</b> pra ver a de hoje (ou mande <code>/previsao 22/11</code>) e em <b>🗓 Semana</b> pra faixa e garçons da semana (segunda a domingo; no domingo, a que vem). Toda segunda às 7h a semana chega sozinha." });
+    text: "🌤 <b>Primus Previsão</b>\nTodo dia às 16h chega aqui a previsão do dia seguinte (quando a casa abre): clima do almoço, vendas de referência, dias parecidos, eventos na cidade e a leitura do dia.\nToque em <b>🌤 Previsão</b> pra ver a de hoje (depois das 15h, a de amanhã; ou mande <code>/previsao 22/11</code>) e em <b>🗓 Semana</b> pra faixa e garçons da semana (segunda a domingo; no domingo, a que vem). Toda segunda às 7h a semana chega sozinha." });
 }
 
 exports.telegramPrevisao = onRequest(
-  { region: REGIAO, timeoutSeconds: 300,
+  { region: REGIAO, timeoutSeconds: 540,
     secrets: [TELEGRAM_PREVISAO_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_WEBHOOK_SECRET, ANTHROPIC_API_KEY] },
   async (req, res) => {
     if (req.method !== "POST") { res.status(200).send("ok"); return; }
@@ -2710,7 +2739,7 @@ ${sobre.map((x) => "- " + x).join("\n")}
 
 COMO TRABALHAR
 - Planeje antes: peça de uma vez, na mesma rodada, todas as consultas que precisar (várias ferramentas juntas). Use no máximo umas 5 consultas por pergunta e depois responda com o que tiver.
-- Pra explicar por que um dia vendeu diferente do previsto, use previsao_dia (traz a faixa das 7h e o realizado) e comparar_tipos_de_dia (vespera, fase_mes, chuva, tendencia) no mesmo dia da semana.
+- Pra explicar por que um dia vendeu diferente do previsto, use previsao_dia (traz a faixa oficial — enviada às 16h da véspera; até 27/11/2026 era às 7h do dia — e o realizado) e comparar_tipos_de_dia (vespera, fase_mes, chuva, tendencia) no mesmo dia da semana.
 - Antes de afirmar qualquer número, consulte as ferramentas. Nunca invente nem estime número que não veio delas. Se o dado não existe no banco (custos, escala futura, opinião dos clientes), diga que não tem.
 - Você é parceira de debate, não puxa-saco: dê sua opinião clara, concorde quando os dados apoiam e discorde quando não apoiam, explicando o porquê.
 - Cuidado com conclusão fácil: correlação não é causa. Ex.: dias com mais vendedores vendem mais porque já se escala mais gente nos dias cheios. Compare sempre o mesmo dia da semana, separe feriados e chuva, e olhe clientes por vendedor pra ver saturação.
@@ -2730,7 +2759,7 @@ COMO A PREVISÃO DAS 7H É FEITA (pra você explicar acertos e erros)
 - Planeje antes de consultar: perguntas grandes cabem em 1 a 3 consultas. Responda em no máximo ~25 linhas; se o assunto for maior, entregue o principal e ofereça o detalhe.
 - Faixa provável: do percentil 25 ao 75 dos 8 dias mais parecidos — ou seja, por construção, metade dos dias cai fora da faixa. Em véspera de feriado com efeito medido, os dias normais da faixa são ajustados por esse efeito.
 - Efeito chuva: mesmo tipo de dia no último ano, com x sem chuva no almoço. Tendência: últimos 3 x média de referência (só aparece se passar de 10%).
-- Eventos e a leitura do dia vêm de uma busca na web feita às 7h.
+- Eventos e a leitura do dia vêm de uma busca na web feita às 16h da véspera.
 - O que a previsão NÃO vê: reservas, escala real do dia, problemas de operação, obras/trânsito não noticiados, tempo fechado sem chuva. Quando o realizado fugir muito, considere isso e pergunte.
 
 DEFINIÇÕES
