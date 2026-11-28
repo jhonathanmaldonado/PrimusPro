@@ -1466,7 +1466,7 @@ async function montarSemana(inicio) {
 }
 
 exports.previsaoSemana = onSchedule(
-  { schedule: "0 7 * * 1", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 540,
+  { schedule: "0 7 * * 1", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 540, memory: "1GiB",
     secrets: [TELEGRAM_PREVISAO_TOKEN, TELEGRAM_CHAT_ID] },
   async () => {
     const hoje = hojeCuiaba();
@@ -1479,7 +1479,7 @@ exports.previsaoSemana = onSchedule(
 // Roda às 16h e manda a previsão do DIA SEGUINTE (o dono pediu pra receber na véspera).
 // O nome previsaoManha ficou só pra não ter que apagar/recriar a função no deploy.
 exports.previsaoManha = onSchedule(
-  { schedule: "0 16 * * *", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 540,
+  { schedule: "0 16 * * *", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 540, memory: "1GiB",
     secrets: [TELEGRAM_PREVISAO_TOKEN, TELEGRAM_CHAT_ID, ANTHROPIC_API_KEY] },
   async () => {
     const dia = dAdd(hojeCuiaba(), 1);
@@ -2083,7 +2083,7 @@ async function tratarUpdatePrevisao(upd, token, chatPadrao) {
 }
 
 exports.telegramPrevisao = onRequest(
-  { region: REGIAO, timeoutSeconds: 540,
+  { region: REGIAO, timeoutSeconds: 540, memory: "1GiB",
     secrets: [TELEGRAM_PREVISAO_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_WEBHOOK_SECRET, ANTHROPIC_API_KEY] },
   async (req, res) => {
     if (req.method !== "POST") { res.status(200).send("ok"); return; }
@@ -3015,7 +3015,7 @@ async function tratarUpdateIA(upd, token, chatDono, apiKey) {
 }
 
 exports.telegramIA = onRequest(
-  { region: REGIAO, timeoutSeconds: 300, memory: "512MiB",
+  { region: REGIAO, timeoutSeconds: 300, memory: "1GiB",
     secrets: [TELEGRAM_IA_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_WEBHOOK_SECRET, ANTHROPIC_API_KEY] },
   async (req, res) => {
     if (req.method !== "POST") { res.status(200).send("ok"); return; }
