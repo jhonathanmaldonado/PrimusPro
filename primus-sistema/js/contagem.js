@@ -5,7 +5,8 @@ import { slugify } from './produtos.js';
 import { obterBebidas, obterSorvetes } from './produtos-store.js';
 import { exigirPerfil, logout } from './auth.js';
 import { db, doc, getDoc, setDoc } from './firebase-config.js';
-import { salvarContagem, hoje, listarContagens, atualizarContagem, buscarAuditoriaFechada, ultimaContagem, listarConsumoInternoDia } from './db.js';
+import { salvarContagem, hoje, listarContagens, atualizarContagem, buscarAuditoriaFechada, ultimaContagem, listarConsumoInternoDia, listarRecebimentos } from './db.js';
+import { avaliarFinal, diaDaSemana, CONFIG_VERIFICACAO_FIN } from './fin-verificacao.js';
 
 // Garante sessão válida — barman, gerente ou gestor podem contar
 const sessao = exigirPerfil(['barman', 'gerente', 'gestor']);
@@ -19,7 +20,7 @@ let modoAtual = 'contar';      // 'contar' | 'calendario'
 let _calMes = null;            // mês exibido no calendário
 let _contagensCache = null;    // cache das contagens (recarrega ao abrir o calendário)
 let _listaForm = [];           // produtos do formulário atual (pra recontagem)
-let _recontagemFeita = false;  // a recontagem do INÍCIO roda 1 vez só por salvamento
+let _recontagemFeita = false;  // a recontagem (INÍCIO ou FINAL) roda 1 vez só por salvamento
 
 // ===== HEADER DO USUÁRIO =====
 function iniciais(nome) {
@@ -892,6 +893,73 @@ async function itensParaRecontar(data) {
   }
 }
 
+// ===== VERIFICAÇÃO DO FINAL =====
+// Antes de salvar um FINAL novo, compara o CONSUMO de hoje (INÍCIO + RECEBIDO − FINAL)
+// de cada bebida com o normal do mesmo dia da semana (regras em fin-verificacao.js).
+// O que ficar fora do normal é pedido de novo, na mesma recontagem cega do INÍCIO.
+// RECEBIDO = recebimentos lançados na Lista de Compras + campo 🚚 Recebido da folha
+// (as mesmas duas fontes que a auditoria soma).
+async function itensParaRecontarFin(data) {
+  try {
+    const todas = await listarContagens({ limite: 2000 });
+    // A lista vem do mais novo pro mais antigo: o primeiro de cada dia/tipo é o atual
+    const iniHoje = todas.find(c => c.tipo === 'ini' && c.data === data);
+    if (!iniHoje) return [];   // sem INÍCIO de hoje não tem com o que comparar
+
+    // Dias anteriores do MESMO dia da semana que têm INÍCIO e FINAL
+    const dow = diaDaSemana(data);
+    const porDia = {};
+    todas.forEach(c => {
+      if (!c.data || c.data >= data || (c.tipo !== 'ini' && c.tipo !== 'fin')) return;
+      if (diaDaSemana(c.data) !== dow) return;
+      const d = porDia[c.data] || (porDia[c.data] = {});
+      if (!d[c.tipo]) d[c.tipo] = c;
+    });
+    const dias = Object.keys(porDia).filter(k => porDia[k].ini && porDia[k].fin)
+      .sort().reverse().slice(0, CONFIG_VERIFICACAO_FIN.semanas);
+
+    // Recebimentos lançados (Lista de Compras), do dia mais antigo usado até hoje
+    const desde = dias.length ? dias[dias.length - 1] : data;
+    const recPorDia = {};
+    (await listarRecebimentos(desde, data)).forEach(r => {
+      const m = recPorDia[r.data] || (recPorDia[r.data] = {});
+      (r.itens || []).forEach(i => { m[i.slug] = (m[i.slug] || 0) + (Number(i.qtd) || 0); });
+    });
+    const recebido = (dia, slug, itemFin) =>
+      ((recPorDia[dia] || {})[slug] || 0) + ((itemFin && Number(itemFin.rec)) || 0);
+
+    const slugs = _listaForm.map(i => slugify(i.nome));
+    const historico = dias.map(dia => {
+      const { ini, fin } = porDia[dia];
+      const consumo = {};
+      slugs.forEach(s => {
+        const vi = (ini.itens || {})[s], vf = (fin.itens || {})[s];
+        if (!vi && !vf) return;   // produto não foi contado naquele dia
+        consumo[s] = totalDoItem(vi) + recebido(dia, s, vf) - totalDoItem(vf);
+      });
+      return { data: dia, consumo };
+    });
+
+    const hojeItens = {};
+    slugs.forEach(s => {
+      hojeItens[s] = {
+        ini: totalDoItem((iniHoje.itens || {})[s]),
+        rec: recebido(data, s, dados[s]),
+        fin: (dados[s] && dados[s].total) || 0
+      };
+    });
+
+    const nomes = Object.fromEntries(_listaForm.map(i => [slugify(i.nome), i.nome]));
+    return avaliarFinal(hojeItens, historico).map(r => ({
+      id: r.slug, nome: nomes[r.slug] || r.slug, motivoFin: r.motivo, verificacao: r
+    }));
+  } catch (e) {
+    // Se não der pra comparar (sem internet etc.), não trava o salvamento
+    console.warn('[verificação do final] não foi possível comparar:', e);
+    return [];
+  }
+}
+
 // Campos de um item na tela por local: estoque + cada freezer onde ele está.
 // "Fora do lugar" só entra se o item não tem freezer naquele bar ou se tem número lá.
 function camposDoItem(id) {
@@ -949,34 +1017,54 @@ function camposParaRecontar(it) {
   return escolhidos.length ? escolhidos : todos;
 }
 
-function abrirRecontagem(itens) {
+// modo 'ini' = INÍCIO não bateu com o final de ontem (aponta onde mudou)
+// modo 'fin' = FINAL fora do normal pro dia (pede o item inteiro)
+function abrirRecontagem(itens, modo = 'ini') {
   const bg = document.createElement('div');
   bg.className = 'cal-picker-bg';
   bg.id = 'recontagem-bg';
+  const dica = t => ` <span style="font-weight:400;font-size:11px;color:#2e7d32">· ${t}</span>`;
   const blocos = itens.map(it => {
-    const campos = camposParaRecontar(it);
+    const campos = modo === 'fin' ? camposDoItem(it.id) : camposParaRecontar(it);
     it._campos = campos.map(c => c.id);
+    // FINAL com consumo negativo: muitas vezes é mercadoria que chegou e não foi
+    // lançada. O Recebido vem preenchido (não é contagem) pra ele conferir/completar.
+    const recEl = modo === 'fin' && it.motivoFin === 'negativo'
+      ? document.querySelector(`#main-content .loc-input[data-id="${it.id}"][data-loc="rec"]`) : null;
+    it._campoRec = recEl ? recEl.id : null;
+    const sufixo = modo === 'fin'
+      ? (recEl ? dica('chegou mercadoria? confira o Recebido') : '')
+      : (it._motivo === 'consumo' ? dica('nos freezers (consumo interno)') : (it._apontado ? dica('só onde mudou') : ''));
     return `
       <div style="padding:10px 0;border-top:1px solid #eee">
-        <div style="font-weight:700;margin-bottom:6px">${escH(it.nome)}${it._motivo === 'consumo'
-          ? ' <span style="font-weight:400;font-size:11px;color:#2e7d32">· nos freezers (consumo interno)</span>'
-          : (it._apontado ? ' <span style="font-weight:400;font-size:11px;color:#2e7d32">· só onde mudou</span>' : '')}</div>
+        <div style="font-weight:700;margin-bottom:6px">${escH(it.nome)}${sufixo}</div>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px">
           ${campos.map(c => `
             <label style="font-size:11px;color:#666;text-align:center">${escH(c.dataset.rotulo)}
               <input class="num-input" type="number" min="0" inputmode="numeric" placeholder="—"
                      id="rc_${c.id}" style="width:100%;margin-top:4px" onfocus="this.select()">
             </label>`).join('')}
+          ${recEl ? `
+            <label style="font-size:11px;color:#666;text-align:center">🚚 Recebido hoje
+              <input class="num-input" type="number" min="0" inputmode="numeric" placeholder="0"
+                     id="rc_${recEl.id}" value="${escH(recEl.value)}" style="width:100%;margin-top:4px" onfocus="this.select()">
+            </label>` : ''}
         </div>
       </div>`;
   }).join('');
+  const qtd = itens.length === 1 ? 'Este item' : `Estes ${itens.length} itens`;
+  const explicacao = modo === 'fin'
+    ? `${qtd} ${itens.length === 1 ? 'ficou' : 'ficaram'} fora do normal pra hoje.
+        <b>Conte de novo</b> em todos os lugares e digite outra vez.
+        Se der o mesmo número, tudo bem: salva assim mesmo.`
+    : `${itens.length === 1 ? 'Este item não bateu' : `Estes ${itens.length} itens não bateram`} com o final de ontem.
+        Vá até os lugares indicados, <b>conte de novo</b> e digite outra vez.
+        Se der o mesmo número, tudo bem: salva assim mesmo.`;
   bg.innerHTML = `
     <div class="cal-picker" style="max-height:88vh;overflow-y:auto">
       <h3>🔁 Reconte antes de salvar</h3>
       <p style="font-size:13px;color:#555;margin:0 0 12px;line-height:1.45">
-        ${itens.length === 1 ? 'Este item não bateu' : `Estes ${itens.length} itens não bateram`} com o final de ontem.
-        Vá até os lugares indicados, <b>conte de novo</b> e digite outra vez.
-        Se der o mesmo número, tudo bem: salva assim mesmo.
+        ${explicacao}
       </p>
       ${blocos}
       <button class="cal-picker-btn" id="rc-salvar" style="margin-top:14px;background:var(--vinho);color:#fff;border-color:var(--vinho)">
@@ -1001,9 +1089,17 @@ function abrirRecontagem(itens) {
         const alvo = document.getElementById(cid);
         if (alvo) { alvo.value = v === '' ? '0' : v; window.atualizarLocal(alvo); }
       });
+      // Recebido (só FINAL com consumo negativo): vazio = sem recebido
+      if (it._campoRec) {
+        const v = document.getElementById('rc_' + it._campoRec).value;
+        const alvo = document.getElementById(it._campoRec);
+        if (alvo) { alvo.value = v; window.atualizarLocal(alvo); }
+      }
       const d = dados[it.id] || (dados[it.id] = {});
       const depois = d.total || 0;
       d.recontagem = { antes, depois, confirmado: antes === depois, em: agora };
+      // FINAL: marca a origem e o motivo (a auditoria e o Telegram hoje só leem a do INÍCIO)
+      if (modo === 'fin') { d.recontagem.origem = 'fin'; d.recontagem.motivo = it.motivoFin; }
     });
     bg.remove();
     _recontagemFeita = true;
@@ -1047,7 +1143,18 @@ document.getElementById('btn-salvar').onclick = async () => {
     const pedir = await itensParaRecontar(data);
     btnR.disabled = false;
     btnR.innerHTML = '💾 Salvar Contagem';
-    if (pedir.length) { abrirRecontagem(pedir); return; }
+    if (pedir.length) { abrirRecontagem(pedir, 'ini'); return; }
+  }
+
+  // FINAL novo: antes de salvar, pede pra recontar o que ficou fora do normal pro dia
+  if (tipoAtual === 'fin' && !editandoContagemId && !_recontagemFeita) {
+    const btnR = document.getElementById('btn-salvar');
+    btnR.disabled = true;
+    btnR.innerHTML = '<span class="spinner"></span> Conferindo...';
+    const pedir = await itensParaRecontarFin(data);
+    btnR.disabled = false;
+    btnR.innerHTML = '💾 Salvar Contagem';
+    if (pedir.length) { abrirRecontagem(pedir, 'fin'); return; }
   }
 
   // Só salva os itens que foram preenchidos (de novo: a recontagem pode ter mudado)
