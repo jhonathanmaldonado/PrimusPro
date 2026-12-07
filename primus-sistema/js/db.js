@@ -22,7 +22,7 @@ const COL_CONSUMO   = 'primus_consumo_interno';
  * @param {object} contagem - { tipo: 'ini'|'fin'|'sorv', data: 'YYYY-MM-DD', autor: {id,nome,perfil}, itens: {...} }
  */
 export async function salvarContagem(contagem) {
-  const ref = await addDoc(collection(db, COL_CONTAGENS), {
+  const novo = {
     tipo: contagem.tipo,
     data: contagem.data,
     autorId: contagem.autor.id,
@@ -30,8 +30,61 @@ export async function salvarContagem(contagem) {
     autorPerfil: contagem.autor.perfil,
     itens: contagem.itens,
     criadoEm: serverTimestamp()
-  });
+  };
+  // Folha de sorvete lançada em partes: marca quando/quem lançou cada parte
+  (contagem.partesSorv || []).forEach(p => marcarParteSorvete(novo, p, contagem.autor.nome));
+  const ref = await addDoc(collection(db, COL_CONTAGENS), novo);
   return ref.id;
+}
+
+// ===== FOLHA DE SORVETE EM DUAS PARTES =====
+// A folha 'sorv' continua sendo UM documento por dia, com as chaves "<slug>__ini"
+// (início) e "<slug>__fin" (final) — a auditoria, as correções e o Telegram leem
+// assim. O que muda é que o INÍCIO pode ser lançado de manhã e o FINAL à noite:
+// cada parte grava só as suas chaves e não mexe na outra.
+// inicioEm/finalEm dizem quando cada parte entrou (finalEm = folha completa).
+const SUFIXO_PARTE_SORV = { ini: '__ini', fin: '__fin' };
+
+function marcarParteSorvete(obj, parte, por) {
+  if (parte === 'ini') { obj.inicioEm = serverTimestamp(); obj.inicioPor = por || ''; }
+  if (parte === 'fin') { obj.finalEm = serverTimestamp(); obj.finalPor = por || ''; }
+}
+
+/**
+ * Grava uma ou mais PARTES ('ini' / 'fin') numa folha de sorvete que já existe.
+ * Troca só as chaves daquela parte (lê o doc na hora, pra não perder uma
+ * correção feita no meio do dia na outra parte). Não marca os itens como
+ * "editados": é o lançamento normal da parte, não uma correção.
+ */
+export async function gravarPartesSorvete(id, itensNovos, partes, por = '') {
+  const ref = doc(db, COL_CONTAGENS, id);
+  const snap = await getDoc(ref);
+  const atuais = snap.exists() ? (snap.data().itens || {}) : {};
+  const sufixos = partes.map(p => SUFIXO_PARTE_SORV[p]);
+  const itens = {};
+  Object.entries(atuais).forEach(([k, v]) => { if (!sufixos.some(s => k.endsWith(s))) itens[k] = v; });
+  Object.entries(itensNovos || {}).forEach(([k, v]) => { if (sufixos.some(s => k.endsWith(s))) itens[k] = v; });
+  // "vendeu" anotado no final = início + abast − final: refaz com o início atual
+  // (o início pode ter sido relançado depois do final)
+  Object.keys(itens).forEach(k => {
+    if (!k.endsWith('__fin') || !itens[k] || typeof itens[k] !== 'object') return;
+    const f = itens[k];
+    if (!f.abast && !f.final) return;
+    const ini = Number((itens[k.replace(/__fin$/, '__ini')] || {}).qtd) || 0;
+    itens[k] = { ...f, vendeu: ini + (Number(f.abast) || 0) - (Number(f.final) || 0) };
+  });
+  const upd = { itens };
+  partes.forEach(p => marcarParteSorvete(upd, p, por));
+  await updateDoc(ref, upd);
+}
+
+/** A folha de sorvete já tem a parte ('ini' / 'fin') lançada? */
+export function folhaSorvTemParte(c, parte) {
+  if (!c) return false;
+  if (parte === 'ini' && c.inicioEm) return true;
+  if (parte === 'fin' && c.finalEm) return true;
+  const suf = SUFIXO_PARTE_SORV[parte];
+  return Object.keys(c.itens || {}).some(k => k.endsWith(suf));
 }
 
 /**

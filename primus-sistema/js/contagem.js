@@ -5,7 +5,7 @@ import { slugify } from './produtos.js';
 import { obterBebidas, obterSorvetes } from './produtos-store.js';
 import { exigirPerfil, logout } from './auth.js';
 import { db, doc, getDoc, setDoc } from './firebase-config.js';
-import { salvarContagem, hoje, listarContagens, atualizarContagem, buscarAuditoriaFechada, ultimaContagem, listarConsumoInternoDia, listarRecebimentos } from './db.js';
+import { salvarContagem, hoje, listarContagens, atualizarContagem, buscarAuditoriaFechada, ultimaContagem, listarConsumoInternoDia, listarRecebimentos, gravarPartesSorvete, folhaSorvTemParte } from './db.js';
 import { avaliarFinal, diaDaSemana, CONFIG_VERIFICACAO_FIN } from './fin-verificacao.js';
 
 // Garante sessão válida — barman, gerente ou gestor podem contar
@@ -14,6 +14,9 @@ if (!sessao) throw new Error('sem sessão');
 
 // ===== ESTADO =====
 let tipoAtual = null;
+let parteSorv = null;   // sorvete: 'ini' | 'fin' (lançamento em 2 tempos) · null = folha inteira (edição)
+let _folhaSorvDia = null;      // folha de sorvete já salva no dia (no FINAL: traz o início)
+let _sorvComInicio = false;    // FINAL de sorvete mostrando também o INÍCIO (não foi lançado de manhã)
 const dados = {}; // { id: { est, frPrinc, frAux, rec, qtd, obs, total } }
 let editandoContagemId = null; // id do doc quando editando um dia existente (senão null = novo)
 let modoAtual = 'contar';      // 'contar' | 'calendario'
@@ -663,7 +666,7 @@ window.fzSalvar = async () => {
 };
 
 // ===== SELEÇÃO DE TIPO =====
-window.selecionarTipo = async function(tipo) {
+window.selecionarTipo = async function(tipo, parte = null) {
   if (_rascTimer) salvarRascunho();   // não perde o que foi digitado no tipo anterior
   // Por padrão é um NOVO lançamento (carregarParaEditar sobrescreve isto depois)
   editandoContagemId = null;
@@ -673,9 +676,12 @@ window.selecionarTipo = async function(tipo) {
   _bnr.style.background = ''; _bnr.style.color = ''; _bnr.style.borderLeftColor = '';
   document.getElementById('btn-salvar').innerHTML = '💾 Salvar Contagem';
   tipoAtual = tipo;
+  parteSorv = tipo === 'sorv' ? parte : null;
   _recontagemFeita = false;
-  ['ini','fin','sorv'].forEach(t => {
-    document.getElementById('btn-'+t).classList.toggle('active', t===tipo);
+  const ativo = tipo === 'sorv' ? (parte ? 'sorv-' + parte : null) : tipo;
+  ['ini', 'fin', 'sorv-ini', 'sorv-fin'].forEach(t => {
+    const b = document.getElementById('btn-' + t);
+    if (b) b.classList.toggle('active', t === ativo);
   });
   document.getElementById('progresso-bar').style.display = 'flex';
   document.getElementById('bottom-bar').style.display = 'flex';
@@ -702,6 +708,16 @@ async function renderizarFormulario() {
   _listaForm = lista;
 
   if (tipoAtual === 'sorv') {
+    // FINAL de sorvete: busca o INÍCIO lançado de manhã (pra calcular o "vendeu").
+    // Sem início no dia → mostra as duas partes, como a folha antiga.
+    _folhaSorvDia = null;
+    _sorvComInicio = false;
+    if (parteSorv === 'fin') {
+      try {
+        _folhaSorvDia = await ultimaContagem({ tipo: 'sorv', data: document.getElementById('data-input').value });
+      } catch (e) { console.warn('[sorvete] não deu pra buscar o início do dia:', e); }
+      _sorvComInicio = !folhaSorvTemParte(_folhaSorvDia, 'ini');
+    }
     renderizarSorvetes(main, lista);
     return;
   }
@@ -710,16 +726,34 @@ async function renderizarFormulario() {
   await renderizarBebidasPorLocal(main, lista);
 }
 
-// ===== SORVETES (INÍCIO + FINAL na mesma folha) =====
+// ===== SORVETES (INÍCIO e FINAL em 2 tempos, mesma folha no Firebase) =====
 // Recebe a lista já carregada do produtos-store (catálogo efetivo).
+// parteSorv 'ini' → só o INÍCIO · 'fin' → só o FINAL (+ INÍCIO se não foi lançado)
+// null (editar um dia pelo calendário) → as duas partes, como antes.
 function renderizarSorvetes(main, lista) {
   const grupos = {};
   lista.forEach(item => {
     if (!grupos[item.grupo]) grupos[item.grupo] = [];
     grupos[item.grupo].push(item);
   });
+  const mostrarIni = parteSorv !== 'fin' || _sorvComInicio;
+  const mostrarFin = parteSorv !== 'ini';
+
+  if (parteSorv === 'fin') {
+    const aviso = document.createElement('div');
+    aviso.className = 'loc-dica';
+    aviso.style.margin = '10px 0';
+    if (_sorvComInicio) {
+      aviso.innerHTML = '⚠️ O <b>INÍCIO</b> de sorvete deste dia não foi lançado. Preencha as duas partes abaixo.';
+      aviso.style.color = '#b45309';
+    } else {
+      aviso.textContent = `✅ Início lançado${_folhaSorvDia && _folhaSorvDia.inicioPor ? ' por ' + _folhaSorvDia.inicioPor : (_folhaSorvDia && _folhaSorvDia.autorNome ? ' por ' + _folhaSorvDia.autorNome : '')}. Agora é só o final.`;
+    }
+    main.appendChild(aviso);
+  }
 
   // SEÇÃO INÍCIO
+  if (mostrarIni) {
   const divIniSep = document.createElement('div');
   divIniSep.innerHTML = `<div class="secao-sep-sorv">🌅 INÍCIO DO DIA — Quantidade em estoque</div>`;
   main.appendChild(divIniSep);
@@ -746,8 +780,10 @@ function renderizarSorvetes(main, lista) {
     });
     main.appendChild(div);
   });
+  }
 
   // SEÇÃO FINAL
+  if (!mostrarFin) return;
   const divFinSep = document.createElement('div');
   divFinSep.innerHTML = `<div class="secao-sep-sorv" style="margin-top:20px">🌙 FINAL DO DIA — Contagem + Abastecimento</div>`;
   main.appendChild(divFinSep);
@@ -817,9 +853,16 @@ window.atualizarObs = function(id, input) {
   if (row) row.classList.toggle('preenchido', true);
 };
 
+// INÍCIO de sorvete já salvo no dia (FINAL lançado à noite, sem o campo do início na tela)
+function iniSorvSalvo(baseId) {
+  const v = _folhaSorvDia && (_folhaSorvDia.itens || {})[baseId + '__ini'];
+  return (v && Number(v.qtd)) || 0;
+}
+
 // Calcula "vendeu" para sorvetes no final: (início) + abastecido - final
 window.calcularVendeu = function(baseId) {
-  const ini  = parseInt(document.getElementById(baseId+'__ini_qtd')?.value)    || 0;
+  const elIni = document.getElementById(baseId+'__ini_qtd');
+  const ini  = elIni ? (parseInt(elIni.value) || 0) : iniSorvSalvo(baseId);
   const abast = parseInt(document.getElementById(baseId+'__fin_abast')?.value) || 0;
   const fin   = parseInt(document.getElementById(baseId+'__fin_final')?.value) || 0;
   const el = document.getElementById(baseId+'__fin_vendeu');
@@ -1169,7 +1212,15 @@ document.getElementById('btn-salvar').onclick = async () => {
   btn.innerHTML = '<span class="spinner"></span> Salvando...';
 
   try {
-    if (editandoContagemId) {
+    if (tipoAtual === 'sorv' && parteSorv && !editandoContagemId) {
+      // Sorvete em 2 tempos: grava só a parte da tela na folha do dia
+      const ok = await salvarParteSorvete(data, itens);
+      if (!ok) {
+        btn.disabled = false;
+        btn.innerHTML = '💾 Salvar Contagem';
+        return;
+      }
+    } else if (editandoContagemId) {
       // Edição de dia existente: atualiza o doc (não cria duplicado)
       await atualizarContagem(editandoContagemId, itens, { editadoPor: sessao.nome });
     } else {
@@ -1212,6 +1263,39 @@ document.getElementById('btn-salvar').onclick = async () => {
     btn.innerHTML = '💾 Salvar Contagem';
   }
 };
+
+// FINAL de sorvete aberto e a data mudou: o INÍCIO que vale é o do novo dia → recarrega
+document.getElementById('data-input').addEventListener('change', () => {
+  if (tipoAtual !== 'sorv' || parteSorv !== 'fin' || editandoContagemId) return;
+  const digitou = [...document.querySelectorAll('#main-content .num-input')].some(i => i.value !== '');
+  if (digitou && !confirm('Mudou a data: a folha do FINAL vai ser recarregada com o início desse dia e os números digitados serão apagados.\n\nContinuar?')) return;
+  window.selecionarTipo('sorv', 'fin');
+});
+
+// Grava o INÍCIO ou o FINAL de sorvete na folha do dia (cria a folha se não existir).
+// Retorna false se o usuário desistiu de substituir uma parte já lançada.
+async function salvarParteSorvete(data, itens) {
+  const partes = parteSorv === 'ini' ? ['ini'] : (_sorvComInicio ? ['ini', 'fin'] : ['fin']);
+  // Lê de novo na hora de salvar: alguém pode ter lançado/corrigido no meio tempo
+  const existente = await ultimaContagem({ tipo: 'sorv', data });
+  const rot = { ini: 'INÍCIO', fin: 'FINAL' };
+  const jaTem = partes.filter(p => folhaSorvTemParte(existente, p));
+  if (jaTem.length) {
+    const [y, m, d] = data.split('-');
+    const quem = existente.finalPor || existente.inicioPor || existente.autorNome || 'alguém';
+    if (!confirm(`Já existe o ${jaTem.map(p => rot[p]).join(' e o ')} de sorvete de ${d}/${m}/${y} (por ${quem}).\n\nDeseja SUBSTITUIR?`)) return false;
+  }
+  if (existente) {
+    await gravarPartesSorvete(existente.id, itens, partes, sessao.nome);
+  } else {
+    await salvarContagem({
+      tipo: 'sorv', data,
+      autor: { id: sessao.id, nome: sessao.nome, perfil: sessao.perfil },
+      itens, partesSorv: partes
+    });
+  }
+  return true;
+}
 
 function mostrarToast(msg, tipo = '') {
   const t = document.getElementById('toast');

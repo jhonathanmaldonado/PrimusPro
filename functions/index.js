@@ -287,6 +287,20 @@ function extrairCamposSorvetes(contagem) {
   return out;
 }
 
+// Folha de sorvete em 2 tempos: INÍCIO de manhã, FINAL à noite (mesmo doc 'sorv').
+// Completa = tem o FINAL (finalEm, ou chaves __fin nas folhas antigas de uma vez só).
+function sorvTemFinal(c) {
+  if (!c) return false;
+  if (c.finalEm) return true;
+  return Object.keys(c.itens || {}).some((k) => k.endsWith("__fin"));
+}
+
+// Assinatura do INÍCIO da folha (pra saber se o início mudou numa gravação)
+function assinaturaInicioSorv(c) {
+  const campos = extrairCamposSorvetes(c);
+  return JSON.stringify(Object.keys(campos).sort().map((s) => [s, campos[s].ini || 0]));
+}
+
 // Virada D-1 dos SORVETES/EMBALAGENS: dispara ao lançar a folha 'sorv'.
 // Compara o início desta folha com o FINAL da folha de sorvete anterior.
 // (Sem desconto de consumo — igual à auditoria de virada dos sorvetes.)
@@ -578,7 +592,7 @@ function blocoSecao(titulo, linhas) {
 }
 
 const msDe = (ts) => (ts && ts.toMillis ? ts.toMillis() : 0);
-const momentoContagem = (c) => Math.max(msDe(c && c.criadoEm), msDe(c && c.editadoEm));
+const momentoContagem = (c) => Math.max(msDe(c && c.criadoEm), msDe(c && c.editadoEm), msDe(c && c.finalEm));
 
 // Monta o texto da diferença do dia (ou null se nada estiver completo).
 // sobDemanda = pedido pelo botao 📋 Diferenca do Primus Avisos: sempre devolve um texto
@@ -615,7 +629,7 @@ async function montarDiferencaDia(dia, sobDemanda = false) {
   const avisoParcial = "vendas gravadas antes da contagem final (parcial) \u2014 mande /vendas de novo";
 
   const temBebidas = !!(cIni && cFin) && !vendaAtrasada(cFin);
-  const temSorvetes = !!cSorv && !vendaAtrasada(cSorv);
+  const temSorvetes = sorvTemFinal(cSorv) && !vendaAtrasada(cSorv);
   if (!temBebidas && !temSorvetes && !sobDemanda) {
     console.log(`[diferenca ${dia}] dia ainda incompleto (ini:${!!cIni} fin:${!!cFin} sorv:${!!cSorv} vendas-parcial:${cFin ? vendaAtrasada(cFin) : "-"})`);
     return null;
@@ -648,6 +662,8 @@ async function montarDiferencaDia(dia, sobDemanda = false) {
     const ehEmb = (r) => /embalage/i.test(r.grupo);
     partes.push(blocoSecao("\ud83c\udf68 <b>Sorvetes</b>", linhas.filter((r) => !ehEmb(r))));
     partes.push(blocoSecao("\ud83d\udce6 <b>Embalagens</b>", linhas.filter(ehEmb)));
+  } else if (cSorv && !sorvTemFinal(cSorv)) {
+    partes.push("\ud83c\udf68 <b>Sorvetes e embalagens</b>\n\u23f3 aguardando o FINAL de sorvete");
   } else if (cSorv) {
     partes.push(`\ud83c\udf68 <b>Sorvetes e embalagens</b>\n\u23f3 ${avisoParcial}`);
   } else {
@@ -716,7 +732,16 @@ exports.notificarContagem = onDocumentWritten(
       return;
     }
 
-    const tipo = TIPO_LABEL[c.tipo] || (c.tipo || "contagem");
+    // Folha de sorvete em 2 tempos: o que entrou nesta gravação?
+    const antes = (event.data.before && event.data.before.exists) ? (event.data.before.data() || {}) : null;
+    const inicioSorvMudou = c.tipo === "sorv"
+      && (!antes || assinaturaInicioSorv(antes) !== assinaturaInicioSorv(c));
+    const finalSorvEntrou = c.tipo === "sorv" && sorvTemFinal(c)
+      && (!antes || !sorvTemFinal(antes) || msDe(antes.finalEm) !== msDe(c.finalEm));
+    let tipo = TIPO_LABEL[c.tipo] || (c.tipo || "contagem");
+    if (c.tipo === "sorv") {
+      tipo += finalSorvEntrou && !inicioSorvMudou ? " (final)" : (!finalSorvEntrou ? " (início)" : "");
+    }
     const dataFmt = formatarDataBR(c.data);
     const autor = c.autorNome || "Alguém";
 
@@ -738,8 +763,9 @@ exports.notificarContagem = onDocumentWritten(
       }
     }
 
-    // Folha de SORVETE/EMBALAGEM: manda a virada D-1 dos sorvetes.
-    if (c.tipo === "sorv") {
+    // Folha de SORVETE/EMBALAGEM: manda a virada D-1 dos sorvetes — só quando o
+    // INÍCIO entrou ou mudou (o FINAL lançado à noite não repete a virada da manhã).
+    if (c.tipo === "sorv" && inicioSorvMudou) {
       try {
         await enviarDiferencasD1Sorvetes(c, TELEGRAM_TOKEN.value(), TELEGRAM_CHAT_ID.value());
       } catch (e) {
@@ -924,15 +950,18 @@ exports.lembrete17h = onSchedule(
     // Busca as contagens de hoje e vê quais tipos já existem
     const snap = await db.collection("primus_contagens").where("data", "==", hoje).get();
     const feitos = new Set();
+    let sorvFinalFeito = false;
     snap.forEach((d) => {
       const t = d.data().tipo;
       if (t) feitos.add(t);
+      if (t === "sorv" && sorvTemFinal(d.data())) sorvFinalFeito = true;
     });
 
     const faltam = [];
     if (!feitos.has("ini")) faltam.push("INÍCIO");
     if (!feitos.has("fin")) faltam.push("FINAL");
-    if (!feitos.has("sorv")) faltam.push("SORVETE");
+    if (!feitos.has("sorv")) faltam.push("SORVETE (início e final)");
+    else if (!sorvFinalFeito) faltam.push("SORVETE (final)");
 
     let titulo, corpo;
     if (faltam.length === 0) {

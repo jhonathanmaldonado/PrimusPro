@@ -52,7 +52,7 @@
   }
   .tipo-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: 1fr 1fr;
     gap: 8px;
     max-width: 600px;
     margin: 0 auto;
@@ -375,9 +375,13 @@
         <span class="tipo-icon">🌙</span>
         Bebidas<br>FINAL
       </button>
-      <button class="tipo-btn" id="btn-sorv" onclick="selecionarTipo('sorv')">
+      <button class="tipo-btn" id="btn-sorv-ini" onclick="selecionarTipo('sorv', 'ini')">
         <span class="tipo-icon">🍨</span>
-        Sorvetes &<br>Embalagens
+        Sorvete/Emb.<br>INÍCIO
+      </button>
+      <button class="tipo-btn" id="btn-sorv-fin" onclick="selecionarTipo('sorv', 'fin')">
+        <span class="tipo-icon">🍨</span>
+        Sorvete/Emb.<br>FINAL
       </button>
     </div>
   </div>
