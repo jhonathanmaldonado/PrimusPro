@@ -4,7 +4,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
 import {
   getFirestore,
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
-  query, where, orderBy, limit, onSnapshot, serverTimestamp, Timestamp
+  query, where, orderBy, limit, onSnapshot, serverTimestamp, Timestamp, documentId
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -24,5 +24,5 @@ const db = getFirestore(app);
 export {
   db,
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
-  query, where, orderBy, limit, onSnapshot, serverTimestamp, Timestamp
+  query, where, orderBy, limit, onSnapshot, serverTimestamp, Timestamp, documentId
 };

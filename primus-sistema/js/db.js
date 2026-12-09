@@ -4,7 +4,7 @@
 import {
   db,
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
-  query, where, orderBy, limit, serverTimestamp, Timestamp
+  query, where, orderBy, limit, serverTimestamp, Timestamp, documentId
 } from './firebase-config.js';
 
 // ===== NOMES DAS COLE├ç├òES =====
@@ -291,6 +291,22 @@ export async function listarVendas({ dataInicio, dataFim, limite = 365 } = {}) {
 /**
  * Lista apenas os IDs (datas) de vendas j├í importadas - ├║til pra detectar duplicatas.
  */
+/**
+ * Dias COM VENDA estritamente entre duas datas (YYYY-MM-DD, sem incluir as pontas).
+ * Dia com venda = a casa abriu. Usado pra saber se entre o último FINAL contado e
+ * um INÍCIO houve dia de funcionamento sem contagem (folga de quem conta): aí a
+ * virada D-1 não compara, porque as vendas desses dias aparecem como "faltou".
+ * Mesma regra de functions/index.js (diasComVendaEntre).
+ */
+export async function diasComVendaEntre(depoisDe, antesDe) {
+  if (!depoisDe || !antesDe || depoisDe >= antesDe) return [];
+  const snap = await getDocs(query(collection(db, COL_VENDAS),
+    where(documentId(), '>', depoisDe), where(documentId(), '<', antesDe)));
+  const dias = [];
+  snap.forEach(d => { if (/^\d{4}-\d{2}-\d{2}$/.test(d.id)) dias.push(d.id); });
+  return dias.sort();
+}
+
 export async function listarDatasVendas() {
   const snap = await getDocs(collection(db, COL_VENDAS));
   const arr = [];

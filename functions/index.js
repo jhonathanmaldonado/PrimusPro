@@ -205,6 +205,31 @@ async function enviarTelegram(token, chatPadrao, texto) {
 }
 
 
+// ===== LACUNA DE CONTAGEM (folga de quem conta) =====
+// Dias COM VENDA estritamente entre duas datas. Dia com venda = a casa abriu.
+// Se entre o último FINAL contado e o INÍCIO de hoje teve dia aberto sem contagem,
+// a virada D-1 não compara: as vendas desses dias apareceriam como "faltou".
+// Mesma regra de primus-sistema/js/db.js (diasComVendaEntre).
+async function diasComVendaEntre(depoisDe, antesDe) {
+  if (!depoisDe || !antesDe || depoisDe >= antesDe) return [];
+  const snap = await db.collection("primus_vendas")
+    .where(FieldPath.documentId(), ">", depoisDe)
+    .where(FieldPath.documentId(), "<", antesDe)
+    .select().get();
+  const dias = [];
+  snap.forEach((d) => { if (/^\d{4}-\d{2}-\d{2}$/.test(d.id)) dias.push(d.id); });
+  return dias.sort();
+}
+
+function textoViradaSemComparacao(titulo, dataAtual, dataFinal, lacuna) {
+  const fmt = (iso) => { const p = String(iso).split("-"); return p.length === 3 ? `${p[2]}/${p[1]}` : iso; };
+  const dias = lacuna.map(fmt);
+  const lista = dias.length === 1 ? dias[0] : `${dias.slice(0, -1).join(", ")} e ${dias[dias.length - 1]}`;
+  return `⏭️ <b>${titulo} — ${fmt(dataAtual)}</b>\n` +
+    `Sem comparação: ${dias.length === 1 ? "teve venda em" : "teve venda nos dias"} ${lista} sem contagem de final ` +
+    `(o último final é de ${fmt(dataFinal)}). A virada volta amanhã.`;
+}
+
 async function enviarDiferencasD1(cIni, token, chatId) {
   const dataIni = cIni && cIni.data;
   if (!dataIni) return;
@@ -221,6 +246,12 @@ async function enviarDiferencasD1(cIni, token, chatId) {
     if (maisNovo) finAnt = c;
   });
   if (!finAnt) { console.log("[D-1] sem FIN anterior — nada a comparar"); return; }
+
+  const lacuna = await diasComVendaEntre(finAnt.data, dataIni);
+  if (lacuna.length) {
+    await enviarTelegram(token, chatId, textoViradaSemComparacao("Virada D-1", dataIni, finAnt.data, lacuna));
+    return;
+  }
 
   // Consumo interno do dia do FIN anterior (abatido do final, como na auditoria).
   let consumoAnt = {};
@@ -319,6 +350,12 @@ async function enviarDiferencasD1Sorvetes(cSorv, token, chatId) {
     if (maisNovo) sorvAnt = c;
   });
   if (!sorvAnt) { console.log("[D-1 sorv] sem folha anterior \u2014 nada a comparar"); return; }
+
+  const lacuna = await diasComVendaEntre(sorvAnt.data, dataAtual);
+  if (lacuna.length) {
+    await enviarTelegram(token, chatId, textoViradaSemComparacao("Virada D-1 Sorvetes/Embalagens", dataAtual, sorvAnt.data, lacuna));
+    return;
+  }
 
   const atu = extrairCamposSorvetes(cSorv);
   const ant = extrairCamposSorvetes(sorvAnt);

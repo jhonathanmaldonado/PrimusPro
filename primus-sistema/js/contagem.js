@@ -5,7 +5,7 @@ import { slugify } from './produtos.js';
 import { obterBebidas, obterSorvetes } from './produtos-store.js';
 import { exigirPerfil, logout } from './auth.js';
 import { db, doc, getDoc, setDoc } from './firebase-config.js';
-import { salvarContagem, hoje, listarContagens, atualizarContagem, buscarAuditoriaFechada, ultimaContagem, listarConsumoInternoDia, listarRecebimentos, gravarPartesSorvete, folhaSorvTemParte } from './db.js';
+import { salvarContagem, hoje, listarContagens, atualizarContagem, buscarAuditoriaFechada, ultimaContagem, listarConsumoInternoDia, listarRecebimentos, gravarPartesSorvete, folhaSorvTemParte, diasComVendaEntre } from './db.js';
 import { avaliarFinal, diaDaSemana, CONFIG_VERIFICACAO_FIN } from './fin-verificacao.js';
 
 // Garante sessão válida — barman, gerente ou gestor podem contar
@@ -920,6 +920,14 @@ async function itensParaRecontar(data) {
     // Último FINAL antes desta data (a lista vem do mais novo pro mais antigo)
     const finAnt = todas.find(c => c.tipo === 'fin' && c.data && c.data < data);
     if (!finAnt) return [];
+    // Teve dia COM VENDA entre o último final e hoje (folga de quem conta)?
+    // Então o final não é de ontem: as vendas desses dias iam virar "não bateu"
+    // em quase tudo. Sem comparação → sem recontagem.
+    const lacuna = await diasComVendaEntre(finAnt.data, data);
+    if (lacuna.length) {
+      console.log('[recontagem] sem final do último dia de funcionamento (' + lacuna.join(', ') + ') — não compara');
+      return [];
+    }
     const consumo = (await listarConsumoInternoDia(finAnt.data)).itens || {};
     const pedir = [];
     _listaForm.forEach(item => {
