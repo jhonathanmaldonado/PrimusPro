@@ -15,7 +15,7 @@ import {
   listarAuditoriasFechadas, excluirAuditoriaFechada,
   corrigirItemContagem as corrigirItemContagemDB,
   registrarRecebimento, excluirRecebimento, atualizarRecebimento,
-  salvarConsumoInterno, listarConsumoInternoDia
+  salvarConsumoInterno, listarConsumoInternoDia, diasComVendaEntre
 } from './db.js';
 import { slugify } from './produtos.js';
 import { obterBebidas, obterSorvetes } from './produtos-store.js';
@@ -796,13 +796,26 @@ async function executarModoOperacional() {
   // mas a auditoria de bebidas continua funcionando normalmente.
 
   // 2) Busca a FIN do DIA OPERACIONAL ANTERIOR (pro cálculo do D-1)
-  const contagemFinAnterior = todasContagens.find(c =>
+  // Se entre ela e o início teve dia COM VENDA sem contagem (folga de quem conta),
+  // ela não é do dia anterior: o D-1 fica "n/c" em vez de mostrar as vendas
+  // desses dias como sumiço.
+  const semLacuna = async (c) => {
+    if (!c) return null;
+    try {
+      const lacuna = await lerComCache(`lacuna|${c.data}|${dataInicio}`, () => diasComVendaEntre(c.data, dataInicio));
+      return lacuna.length ? null : c;
+    } catch (e) {
+      console.warn('[D-1] não deu pra checar dias com venda entre contagens:', e);
+      return c;
+    }
+  };
+  const contagemFinAnterior = await semLacuna(todasContagens.find(c =>
     c.tipo === 'fin' && c.data < dataInicio
-  );
+  ));
   // Contagem de SORVETES do dia operacional anterior (pro D-1 dos sorvetes)
-  const contagemSorvAnteriorOp = todasContagens
+  const contagemSorvAnteriorOp = await semLacuna(todasContagens
     .filter(c => c.tipo === 'sorv' && c.data < dataInicio)
-    .sort((a, b) => b.data.localeCompare(a.data))[0] || null;
+    .sort((a, b) => b.data.localeCompare(a.data))[0] || null);
 
   // 3) Busca vendas no período
   const vendas = await lerComCache(`vendas|${dataInicio}|${dataFim}`, () => listarVendas({
