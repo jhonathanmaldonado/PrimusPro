@@ -366,32 +366,33 @@ async function enviarDiferencasD1Sorvetes(cSorv, token, chatId) {
 // --- Catálogo base: CÓPIA de primus-sistema/js/produtos.js (BEBIDAS e SORVETES).
 // Produto novo criado pelo painel NÃO precisa vir pra cá (vem dos overrides).
 // Só atualizar esta lista se alguém editar o produtos.js no código.
+// unidCompra/porCaixa: cópia de produtos.js (arredonda a previsão de compra pra caixa cheia)
 const CATALOGO_BEBIDAS = [
-  { nome: "Louvada Primus", grupo: "🍺 Cervejas" },
-  { nome: "Heineken 600ml", grupo: "🍺 Cervejas" },
-  { nome: "Original", grupo: "🍺 Cervejas" },
-  { nome: "Heineken Zero Long Neck", grupo: "🍺 Cervejas" },
-  { nome: "Louvada German", grupo: "🍺 Cervejas" },
-  { nome: "Louvada Hop Zero", grupo: "🍺 Cervejas" },
-  { nome: "Stella SG Longneck", grupo: "🍺 Cervejas" },
-  { nome: "Coca Cola KS", grupo: "🔷 Refrigerantes KS" },
-  { nome: "Coca Cola KS Zero", grupo: "🔷 Refrigerantes KS" },
-  { nome: "Fanta Laranja KS", grupo: "🔷 Refrigerantes KS" },
-  { nome: "Sprite KS", grupo: "🔷 Refrigerantes KS" },
-  { nome: "Kuat KS", grupo: "🔷 Refrigerantes KS" },
-  { nome: "Coca Cola Lata", grupo: "🥤 Refrigerantes" },
-  { nome: "Coca Cola Zero Lata", grupo: "🥤 Refrigerantes" },
-  { nome: "Fanta Laranja Lata", grupo: "🥤 Refrigerantes" },
-  { nome: "Água Tônica", grupo: "💧 Especiais" },
-  { nome: "Schweppes Citrus", grupo: "💧 Especiais" },
-  { nome: "Sprite Lemon Fresch", grupo: "💧 Especiais" },
-  { nome: "Água Prata Com Gás", grupo: "💧 Águas" },
-  { nome: "Água Prata Sem Gás", grupo: "💧 Águas" },
-  { nome: "Água Premium Com Gás", grupo: "💧 Águas" },
-  { nome: "Água Premium Sem Gás", grupo: "💧 Águas" },
-  { nome: "Kombucha Guaraná", grupo: "🌿 Kombuchas" },
-  { nome: "Kombucha Morango", grupo: "🌿 Kombuchas" },
-  { nome: "Kombucha de Limão", grupo: "🌿 Kombuchas" },
+  { nome: "Louvada Primus", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Heineken 600ml", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Original", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Heineken Zero Long Neck", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Louvada German", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Louvada Hop Zero", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Stella SG Longneck", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Coca Cola KS", grupo: "🔷 Refrigerantes KS", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Coca Cola KS Zero", grupo: "🔷 Refrigerantes KS", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Fanta Laranja KS", grupo: "🔷 Refrigerantes KS", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Sprite KS", grupo: "🔷 Refrigerantes KS", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Kuat KS", grupo: "🔷 Refrigerantes KS", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Coca Cola Lata", grupo: "🥤 Refrigerantes", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Coca Cola Zero Lata", grupo: "🥤 Refrigerantes", unidCompra: "fardo", porCaixa: 6 },
+  { nome: "Fanta Laranja Lata", grupo: "🥤 Refrigerantes", unidCompra: "fardo", porCaixa: 6 },
+  { nome: "Água Tônica", grupo: "💧 Especiais", unidCompra: "fardo", porCaixa: 12 },
+  { nome: "Schweppes Citrus", grupo: "💧 Especiais", unidCompra: "fardo", porCaixa: 6 },
+  { nome: "Sprite Lemon Fresch", grupo: "💧 Especiais", unidCompra: "fardo", porCaixa: 6 },
+  { nome: "Água Prata Com Gás", grupo: "💧 Águas", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Água Prata Sem Gás", grupo: "💧 Águas", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Água Premium Com Gás", grupo: "💧 Águas", unidCompra: "fardo", porCaixa: 12 },
+  { nome: "Água Premium Sem Gás", grupo: "💧 Águas", unidCompra: "fardo", porCaixa: 12 },
+  { nome: "Kombucha Guaraná", grupo: "🌿 Kombuchas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Kombucha Morango", grupo: "🌿 Kombuchas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Kombucha de Limão", grupo: "🌿 Kombuchas", unidCompra: "caixa", porCaixa: 12 },
   { nome: "Cappuccino", grupo: "☕ Cafés" },
   { nome: "Café Ameno", grupo: "☕ Cafés" },
   { nome: "Café Forza", grupo: "☕ Cafés" },
@@ -670,6 +671,15 @@ async function montarDiferencaDia(dia, sobDemanda = false) {
     partes.push("\ud83c\udf68 <b>Sorvetes e embalagens</b>\n\u23f3 aguardando a folha de sorvete");
   }
 
+  // Domingo: previsão de compra de bebidas pra próxima semana (estoque = final de hoje)
+  if (temBebidas && ehDomingo(dia)) {
+    try {
+      partes.push(await montarPrevisaoCompra(dia, cFin, catalogo.bebidas));
+    } catch (e) {
+      console.error(`[compra ${dia}] erro na previsão:`, e);
+    }
+  }
+
   const p = dia.split("-");
   const dataFmt = p.length === 3 ? `${p[2]}/${p[1]}` : dia;
   const alertaParcial = sobDemanda && (atrasadaReal(cFin) || atrasadaReal(cSorv))
@@ -678,6 +688,112 @@ async function montarDiferencaDia(dia, sobDemanda = false) {
     `<i>in\u00edcio + entradas \u2212 vendas \u2212 consumo \u00d7 final contado</i>\n\n` +
     partes.join("\n\n") +
     `\n\n\ud83d\udd34 faltou \u00b7 \ud83d\udfe1 sobrou \u00b7 \u26a0\ufe0f cr\u00edtico (5+)`;
+}
+
+// ===== PREVISÃO DE COMPRA DE BEBIDAS (domingo, junto com a diferença do dia) =====
+// MESMA regra da Lista de Compras (primus-sistema/js/compras.js) — mudar nos dois:
+//   estoque  = FINAL contado de domingo
+//   consumo  = vendido no PDV nos últimos 14 dias ÷ dias com venda (média por dia aberto)
+//   compra   = consumo × 6 − estoque  (próxima semana qua–dom = 5 dias + 20%),
+//              arredondada pra caixa/fardo cheio
+// Agrupado pelos fornecedores cadastrados na Lista de Compras.
+const JANELA_COMPRA_DIAS = 14;
+const COBERTURA_COMPRA_DIAS = 6;
+
+function slugsSemelhantes(a, b) {   // cópia de compras.js
+  if (a === b) return true;
+  const norm = (x) => x.replace(/[_\d]+/g, "").replace(/s$/, "");
+  return norm(a) === norm(b);
+}
+
+function totalBebidaContagem(v) {
+  if (!v || typeof v !== "object") return 0;
+  if (typeof v.total === "number" && v.total > 0) return v.total;
+  return (v.est || 0) + (v.frPrinc || 0) + (v.frAux || 0) + (v.fr || 0);
+}
+
+function isoMenosDias(iso, n) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d - n));
+  return dt.toISOString().slice(0, 10);
+}
+
+function calcularPrevisaoCompra(cFin, vendasJanela, bebidas, fornecedores) {
+  const consumo = {};
+  const dias = new Set();
+  vendasJanela.forEach((v) => {
+    dias.add(v.id);
+    (v.produtos || []).forEach((p) => {
+      const sp = slugify(p.nome);
+      consumo[sp] = (consumo[sp] || 0) + (Number(p.qtd) || 0);
+    });
+  });
+  const qtdDias = Math.max(dias.size, 1);
+
+  const fornDe = {};
+  (fornecedores || []).forEach((f) => (f.produtos || []).forEach((sl) => { fornDe[sl] = f.nome; }));
+
+  const itens = [];
+  bebidas.forEach((b) => {
+    const slug = slugify(b.nome);
+    const estoque = totalBebidaContagem(((cFin && cFin.itens) || {})[slug]);
+    let vendido = consumo[slug] || 0;
+    if (!vendido) {
+      vendido = Object.keys(consumo).filter((s) => slugsSemelhantes(s, slug))
+        .reduce((t, s) => t + consumo[s], 0);
+    }
+    const bruto = Math.max(0, Math.ceil((vendido / qtdDias) * COBERTURA_COMPRA_DIAS - estoque));
+    if (!bruto) return;
+    const por = Number(b.porCaixa) || 0;
+    const porCaixa = b.unidCompra && por > 1;
+    const qtd = porCaixa ? Math.ceil(bruto / por) * por : bruto;
+    itens.push({
+      nome: b.nome, estoque, qtd, fornecedor: fornDe[slug] || null,
+      caixas: porCaixa ? qtd / por : null, unid: b.unidCompra === "fardo" ? "fardo" : "cx",
+    });
+  });
+  return itens;
+}
+
+function textoPrevisaoCompra(itens) {
+  const titulo = "🛒 <b>Previsão de compra — bebidas</b>\n" +
+    "<i>próxima semana (qua–dom) + 20% · estoque = final de hoje</i>";
+  if (!itens.length) return `${titulo}\n\n✅ Nenhuma bebida precisa de compra pra semana.`;
+  const grupos = {};
+  itens.forEach((i) => { const k = i.fornecedor || "Sem fornecedor"; (grupos[k] = grupos[k] || []).push(i); });
+  const nomes = Object.keys(grupos).sort((a, b) =>
+    a === "Sem fornecedor" ? 1 : b === "Sem fornecedor" ? -1 : a.localeCompare(b, "pt-BR"));
+  const blocos = nomes.map((n) => {
+    const linhas = grupos[n].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR")).map((i) => {
+      const plural = i.unid === "fardo" ? (i.caixas === 1 ? "fardo" : "fardos") : "cx";
+      const qtd = i.caixas ? `${i.caixas} ${plural} (${i.qtd} un)` : `${i.qtd} un`;
+      return `• ${i.nome}: <b>${qtd}</b> — tem ${i.estoque}`;
+    });
+    return `<b>${n}</b>\n${linhas.join("\n")}`;
+  });
+  return `${titulo}\n\n${blocos.join("\n\n")}`;
+}
+
+async function montarPrevisaoCompra(dia, cFin, bebidas) {
+  const desde = isoMenosDias(dia, JANELA_COMPRA_DIAS - 1);
+  const vSnap = await db.collection("primus_vendas")
+    .where(FieldPath.documentId(), ">=", desde)
+    .where(FieldPath.documentId(), "<=", dia)
+    .select("produtos").get();
+  const vendas = [];
+  vSnap.forEach((d) => vendas.push({ id: d.id, produtos: (d.data() || {}).produtos || [] }));
+  let fornecedores = [];
+  try {
+    const f = await db.collection("primus_compras").doc("fornecedores").get();
+    if (f.exists) fornecedores = f.data().lista || [];
+  } catch (e) { console.error("[compra] erro lendo fornecedores:", e); }
+  return textoPrevisaoCompra(calcularPrevisaoCompra(cFin, vendas, bebidas, fornecedores));
+}
+
+// Domingo = último dia da semana (a casa abre qua–dom)
+function ehDomingo(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 0;
 }
 
 async function verificarDiferencaDia(dia) {
