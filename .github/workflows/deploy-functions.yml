@@ -1,0 +1,44 @@
+# Deploy automático das Cloud Functions do Primus.
+# Roda a cada merge no main que mexa em functions/ (ou na mão, pela aba Actions).
+# Credencial: chave da conta de serviço "github-deploy" do projeto-primus-9b643,
+# guardada no secret GCP_SA_KEY do repositório (Settings > Secrets > Actions).
+name: Deploy functions
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "functions/**"
+      - "firebase.json"
+      - ".firebaserc"
+  workflow_dispatch:
+
+# Um deploy por vez (dois merges seguidos não brigam)
+concurrency:
+  group: deploy-functions
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Instalar dependências das functions
+        run: npm ci
+        working-directory: functions
+
+      - name: Login no Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      # Sem --force: se o deploy fosse APAGAR alguma function que está no ar e não
+      # está no código, ele para com erro em vez de apagar sozinho.
+      - name: Deploy (projeto-primus-9b643)
+        run: npx --yes firebase-tools@15 deploy --only functions --project projeto-primus-9b643 --non-interactive
