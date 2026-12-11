@@ -20,6 +20,7 @@ import {
 import { slugify } from './produtos.js';
 import { obterBebidas, obterSorvetes } from './produtos-store.js';
 import { getSessao } from './auth.js';
+import { diaAbertoAnterior } from './funcionamento.js';
 
 // ===== ESTADO =====
 let abaAtiva = 'calendario';    // 'calendario' | 'historico' (detalhe é sub-estado)
@@ -638,20 +639,12 @@ function avisoViradaLonga() {
 }
 
 /**
- * Retorna o dia operacional ANTERIOR a uma data.
- * Regra: Qua-Dom opera. Se a data for Quarta → o anterior é Domingo (pula Seg-Ter).
- * Caso contrário → dia anterior.
- * JS: getDay() = 0 (Dom), 1 (Seg), 2 (Ter), 3 (Qua), 4 (Qui), 5 (Sex), 6 (Sáb)
+ * Retorna o dia operacional ANTERIOR a uma data (o último dia em que a casa abre).
+ * Normal: qua–dom, então a quarta volta pro domingo. Em período aberto todo dia
+ * (funcionamento.js) é só o dia anterior.
  */
 function diaAnteriorOperacional(dataIso) {
-  const [y, m, d] = dataIso.split('-').map(Number);
-  const data = new Date(y, m - 1, d);
-  data.setDate(data.getDate() - 1);
-  // Se cair em Ter ou Seg, volta até Domingo
-  while (data.getDay() === 1 || data.getDay() === 2) {
-    data.setDate(data.getDate() - 1);
-  }
-  return toIso(data);
+  return diaAbertoAnterior(dataIso);
 }
 
 function diffDias(dataA, dataB) {

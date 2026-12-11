@@ -731,11 +731,17 @@ async function montarDiferencaDia(dia, sobDemanda = false) {
 // MESMA regra da Lista de Compras (primus-sistema/js/compras.js) — mudar nos dois:
 //   estoque  = FINAL contado de domingo
 //   consumo  = vendido no PDV nos últimos 14 dias ÷ dias com venda (média por dia aberto)
-//   compra   = consumo × 6 − estoque  (próxima semana qua–dom = 5 dias + 20%),
-//              arredondada pra caixa/fardo cheio
+//   compra   = consumo × cobertura − estoque, arredondada pra caixa/fardo cheio
+//   cobertura = dias abertos na próxima semana (seg–dom) + 20%
+//              (normal qua–dom = 5 → 6; semana aberta todo dia = 7 → 8,4)
 // Agrupado pelos fornecedores cadastrados na Lista de Compras.
 const JANELA_COMPRA_DIAS = 14;
-const COBERTURA_COMPRA_DIAS = 6;
+const FOLGA_COMPRA = 1.2;
+function diasAbertosProximaSemana(dia) {
+  let n = 0;
+  for (let i = 1; i <= 7; i++) if (casaAbre(isoMenosDias(dia, -i))) n++;
+  return n;
+}
 
 function slugsSemelhantes(a, b) {   // cópia de compras.js
   if (a === b) return true;
@@ -755,7 +761,7 @@ function isoMenosDias(iso, n) {
   return dt.toISOString().slice(0, 10);
 }
 
-function calcularPrevisaoCompra(cFin, vendasJanela, bebidas, fornecedores) {
+function calcularPrevisaoCompra(cFin, vendasJanela, bebidas, fornecedores, cobertura) {
   const consumo = {};
   const dias = new Set();
   vendasJanela.forEach((v) => {
@@ -779,7 +785,7 @@ function calcularPrevisaoCompra(cFin, vendasJanela, bebidas, fornecedores) {
       vendido = Object.keys(consumo).filter((s) => slugsSemelhantes(s, slug))
         .reduce((t, s) => t + consumo[s], 0);
     }
-    const bruto = Math.max(0, Math.ceil((vendido / qtdDias) * COBERTURA_COMPRA_DIAS - estoque));
+    const bruto = Math.max(0, Math.ceil((vendido / qtdDias) * cobertura - estoque));
     if (!bruto) return;
     const por = Number(b.porCaixa) || 0;
     const porCaixa = b.unidCompra && por > 1;
@@ -792,9 +798,9 @@ function calcularPrevisaoCompra(cFin, vendasJanela, bebidas, fornecedores) {
   return itens;
 }
 
-function textoPrevisaoCompra(itens) {
+function textoPrevisaoCompra(itens, diasAbertos) {
   const titulo = "🛒 <b>Previsão de compra — bebidas</b>\n" +
-    "<i>próxima semana (qua–dom) + 20% · estoque = final de hoje</i>";
+    `<i>próxima semana (${diasAbertos} dias abertos) + 20% · estoque = final de hoje</i>`;
   if (!itens.length) return `${titulo}\n\n✅ Nenhuma bebida precisa de compra pra semana.`;
   const grupos = {};
   itens.forEach((i) => { const k = i.fornecedor || "Sem fornecedor"; (grupos[k] = grupos[k] || []).push(i); });
@@ -824,10 +830,11 @@ async function montarPrevisaoCompra(dia, cFin, bebidas) {
     const f = await db.collection("primus_compras").doc("fornecedores").get();
     if (f.exists) fornecedores = f.data().lista || [];
   } catch (e) { console.error("[compra] erro lendo fornecedores:", e); }
-  return textoPrevisaoCompra(calcularPrevisaoCompra(cFin, vendas, bebidas, fornecedores));
+  const diasAbertos = diasAbertosProximaSemana(dia);
+  return textoPrevisaoCompra(calcularPrevisaoCompra(cFin, vendas, bebidas, fornecedores, diasAbertos * FOLGA_COMPRA), diasAbertos);
 }
 
-// Domingo = último dia da semana (a casa abre qua–dom)
+// Domingo = último dia da semana
 function ehDomingo(iso) {
   const [y, m, d] = iso.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 0;
@@ -1159,6 +1166,19 @@ const FERIADOS_LOCAIS = {
 };
 // Feriados em que a casa NÃO abre: sem previsão nesses dias.
 const CASA_FECHADA = { "12-25": "Natal", "01-01": "Ano Novo" };
+// Períodos em que a casa abre TODO DIA (inclusive seg/ter). Fora deles: fecha seg e ter
+// (a não ser em feriado). CASA_FECHADA vale sempre. MESMA lista de
+// primus-sistema/js/funcionamento.js — mudar nos dois.
+const ABERTO_TODO_DIA = [
+  { de: "2026-12-01", ate: "2026-12-31" },   // teste: dezembro/2026 aberto de segunda a segunda
+];
+function casaAbre(iso, ehFeriado = false) {
+  if (CASA_FECHADA[iso.slice(5)]) return false;
+  const [y, m, d] = iso.split("-").map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  if (dow !== 1 && dow !== 2) return true;
+  return !!ehFeriado || ABERTO_TODO_DIA.some((p) => iso >= p.de && iso <= p.ate);
+}
 const AMOSTRA_MESMO_DIA = 8; // últimas N ocorrências do mesmo dia da semana
 
 // ---------- datas (sempre 'YYYY-MM-DD', sem fuso) ----------
@@ -1390,7 +1410,7 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
   const todosFeriados = { ...fAnt2, ...fAnt1, ...fAtual, ...(await feriadosDoAno(ano + 1)) };
   const feriado = fAtual[dia] || null;
   const fechadoFeriado = CASA_FECHADA[dia.slice(5)] || null;
-  const aberto = !fechadoFeriado && (!(dow === 1 || dow === 2) || !!feriado);
+  const aberto = casaAbre(dia, !!feriado);
 
   const titulo = `📅 <b>Previsão — ${DIAS_SEMANA_LONGO[dow]}, ${dBR(dia)}</b>`;
   if (!aberto) {
@@ -2718,7 +2738,7 @@ async function projetarMeses(meses, detalhar) {
   const estimar = (d) => {
     const dow = dDow(d), md = d.slice(5);
     if (CASA_FECHADA[md]) return { valor: 0, base: `fechado (${CASA_FECHADA[md]})` };
-    if (!fer[d] && (dow === 1 || dow === 2)) return { valor: 0, base: "fechado" };
+    if (!casaAbre(d, !!fer[d])) return { valor: 0, base: "fechado" };
     const anoAnt = Number(d.slice(0, 4)) - 1;
     let eq = null;
     if (fer[d]) eq = nomeFer[`${anoAnt}|${fer[d]}`] || `${anoAnt}-${md}`;
@@ -2729,6 +2749,10 @@ async function projetarMeses(meses, detalhar) {
     }
     if (eq && hist[eq] && !atip[eq]) return { valor: hist[eq].total * c56, faixa: [hist[eq].total * cMin, hist[eq].total * cMax], base: `${eq} R$${r0(hist[eq].total)}` };
     const m = mediaDow(dow);
+    if (!m && (dow === 1 || dow === 2)) {   // seg/ter aberta sem histórico: usa as quartas (dia mais fraco)
+      const q = mediaDow(3);
+      return { valor: q, faixa: [q * 0.7, q * 1.15], base: "sem histórico desse dia — média das quartas" };
+    }
     return { valor: m, faixa: [m * 0.85, m * 1.15], base: `média recente das ${DIAS_SEMANA_LONGO[dow]}s` };
   };
 

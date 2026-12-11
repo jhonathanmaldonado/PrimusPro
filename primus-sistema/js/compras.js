@@ -2,7 +2,7 @@
 // Gera sugestão inteligente de compras cruzando:
 // - Estoque atual (última contagem "ini" de bebidas)
 // - Consumo médio dos últimos 14 dias (vendas do PDV)
-// - Configuração: cobertura da próxima semana (5 dias de funcionamento + 20%)
+// - Configuração: cobertura dos dias abertos da próxima semana + 20%
 
 import {
   listarContagens, listarVendas,
@@ -14,14 +14,16 @@ import {
   converterParaCaixas, arredondarParaCaixaCheia
 } from './produtos.js';
 import { obterBebidas } from './produtos-store.js';
+import { diasAbertosProximos7 } from './funcionamento.js';
 
 // ===== CONFIGURAÇÃO =====
 const JANELA_CONSUMO_DIAS = 14;   // média calculada sobre os últimos 14 dias
-// Cobertura em DIAS DE FUNCIONAMENTO (a média é por dia com venda, e a casa abre
-// qua–dom): a compra feita no fim de semana (entrega até quarta) cobre a próxima
-// semana — 5 dias + 20% de folga = 6. MESMA regra da previsão de compra de domingo
-// no Telegram (functions/index.js, COBERTURA_COMPRA_DIAS) — mudar nos dois.
-const COBERTURA_ALVO_DIAS = 6;
+// Cobertura em DIAS DE FUNCIONAMENTO (a média é por dia com venda): a compra cobre
+// os dias abertos dos próximos 7 dias + 20% de folga. Normal (qua–dom) = 5 → 6;
+// período aberto todo dia (funcionamento.js) = 7 → 8,4. MESMA regra da previsão de
+// compra de domingo no Telegram (functions/index.js, FOLGA_COMPRA) — mudar nos dois.
+const DIAS_ABERTOS_SEMANA = diasAbertosProximos7(toIso(new Date()));
+const COBERTURA_ALVO_DIAS = DIAS_ABERTOS_SEMANA * 1.2;
 const ALERTA_CRITICO_DIAS = 2;    // < 2 dias = crítico (vermelho)
 const ALERTA_ATENCAO_DIAS = 4;    // < 4 dias = atenção (amarelo)
 
@@ -52,7 +54,7 @@ export async function inicializarCompras() {
       <div class="compras-config">
         <div class="compras-config-info">
           📊 Consumo médio dos últimos <strong>${JANELA_CONSUMO_DIAS} dias</strong>
-          · Sugestão para cobrir <strong>a próxima semana + 20%</strong> (${COBERTURA_ALVO_DIAS} dias de funcionamento)
+          · Sugestão para cobrir <strong>a próxima semana + 20%</strong> (${DIAS_ABERTOS_SEMANA} dias abertos)
         </div>
         <div class="compras-acoes-topo">
           <button class="btn btn-ghost btn-sm" id="btn-diagnostico">🔍 Conferir cálculo de demanda</button>
