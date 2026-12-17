@@ -136,6 +136,7 @@ let filtroVinculos = 'todos';  // todos | pendentes | vinculados | ignorados
 // CMV Real (Fase 3C)
 let cmvPeriodoTipo = 'mes-atual';      // mes-atual | mes-especifico | todos
 let cmvMesEspecifico = null;            // 'YYYY-MM' quando tipo === 'mes-especifico'
+let cmvSemanaEspecifica = null;         // v16: 'YYYY-MM-DD' (segunda) quando tipo === 'semana-especifica'
 let cmvOrdenacao = 'receita';           // receita | cmv
 
 // Análises (Fase 3D)
@@ -4379,18 +4380,48 @@ async function vinculoDesfazerIgnorar(produtoNome) {
 
 // Filtra vendas pelo período selecionado e retorna apenas as vinculadas a fichas
 function filtrarVendasPeriodo() {
-  let vendasFiltradas = vendas.filter(v => v.fichaId && !v.ignorado);
+  return vendas.filter(v => v.fichaId && !v.ignorado && dentroPeriodoCMV(v.data));
+}
 
+// v16: semanas de SEGUNDA a DOMINGO. Datas sempre 'YYYY-MM-DD' (hora local).
+function isoLocal(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function segundaDaSemana(dataStr) {
+  const [a, m, d] = dataStr.split('-').map(n => parseInt(n, 10));
+  const dt = new Date(a, m - 1, d);
+  dt.setDate(dt.getDate() - ((dt.getDay() + 6) % 7));
+  return isoLocal(dt);
+}
+function domingoDaSemana(segundaStr) {
+  const [a, m, d] = segundaStr.split('-').map(n => parseInt(n, 10));
+  return isoLocal(new Date(a, m - 1, d + 6));
+}
+function nomeSemana(segundaStr) {
+  const dm = s => `${s.substring(8, 10)}/${s.substring(5, 7)}`;
+  const dom = domingoDaSemana(segundaStr);
+  return `${dm(segundaStr)} – ${dm(dom)}/${dom.substring(0, 4)}`;
+}
+function listarSemanasDisponiveis() {
+  const set = new Set();
+  for (const vd of vendasDias) {
+    if (vd.data && vd.data.length >= 10) set.add(segundaDaSemana(vd.data));
+  }
+  return Array.from(set).sort().reverse();  // mais recentes primeiro
+}
+
+// Período selecionado no CMV Real → a data (YYYY-MM-DD) entra?
+function dentroPeriodoCMV(data) {
+  if (cmvPeriodoTipo === 'todos') return true;
+  if (!data) return false;
   if (cmvPeriodoTipo === 'mes-atual') {
     const hoje = new Date();
-    const prefix = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}`;
-    vendasFiltradas = vendasFiltradas.filter(v => v.data && v.data.startsWith(prefix));
-  } else if (cmvPeriodoTipo === 'mes-especifico' && cmvMesEspecifico) {
-    vendasFiltradas = vendasFiltradas.filter(v => v.data && v.data.startsWith(cmvMesEspecifico));
+    return data.startsWith(`${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}`);
   }
-  // 'todos' = sem filtro adicional
-
-  return vendasFiltradas;
+  if (cmvPeriodoTipo === 'mes-especifico') return cmvMesEspecifico ? data.startsWith(cmvMesEspecifico) : true;
+  if (cmvPeriodoTipo === 'semana-atual') return segundaDaSemana(data) === segundaDaSemana(isoLocal(new Date()));
+  if (cmvPeriodoTipo === 'semana-especifica') return cmvSemanaEspecifica ? segundaDaSemana(data) === cmvSemanaEspecifica : true;
+  return true;
 }
 
 // Calcula o CMV real agregado (e também por prato)
@@ -4398,14 +4429,7 @@ function calcularCMVRealCompleto() {
   const vendasVinculadas = filtrarVendasPeriodo();
 
   // Calcula receita total no período (incluindo pendentes/ignoradas, pra mostrar cobertura)
-  let vendasTotaisDoPeriodo = vendas;
-  if (cmvPeriodoTipo === 'mes-atual') {
-    const hoje = new Date();
-    const prefix = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}`;
-    vendasTotaisDoPeriodo = vendas.filter(v => v.data && v.data.startsWith(prefix));
-  } else if (cmvPeriodoTipo === 'mes-especifico' && cmvMesEspecifico) {
-    vendasTotaisDoPeriodo = vendas.filter(v => v.data && v.data.startsWith(cmvMesEspecifico));
-  }
+  const vendasTotaisDoPeriodo = vendas.filter(v => dentroPeriodoCMV(v.data));
   const receitaTotal = vendasTotaisDoPeriodo.reduce((s, v) => s + (v.total || 0), 0);
 
   // Agrupa por ficha (prato)
@@ -4443,10 +4467,15 @@ function calcularCMVRealCompleto() {
   }
 
   // Totais
-  const pratos = Object.values(porFicha).map(p => ({
+  // v16: pratos sem custo (ficha sem ingredientes/preço) ficam FORA do CMV —
+  // senão entram com custo 0 e puxam o CMV pra baixo (mesma regra da BCG v15).
+  const todosPratos = Object.values(porFicha).map(p => ({
     ...p,
     cmv: p.receita > 0 ? p.custo / p.receita : 0
   }));
+  const pratos = todosPratos.filter(p => p.custoPorPorcao > 0);
+  const pratosSemCusto = todosPratos.filter(p => !(p.custoPorPorcao > 0)).sort((a, b) => b.receita - a.receita);
+  const receitaSemCusto = pratosSemCusto.reduce((s, p) => s + p.receita, 0);
 
   const receitaVinculada = pratos.reduce((s, p) => s + p.receita, 0);
   const custoTotal = pratos.reduce((s, p) => s + p.custo, 0);
@@ -4462,8 +4491,80 @@ function calcularCMVRealCompleto() {
     margem,
     cmvReal,
     pratos,
+    pratosSemCusto,
+    receitaSemCusto,
     cmvAlvo: configPrecificacao.cmvAlvo || 0.30
   };
+}
+
+// v16: CMV semana a semana (últimas 12 semanas com venda), independente do filtro
+function calcularCMVSemanal(maxSemanas = 12) {
+  const custoFicha = {};
+  for (const f of fichas) custoFicha[f.id] = calcularCustoPorPorcao(f, insumos, fichas);
+  const semanas = {};
+  for (const v of vendas) {
+    if (!v.data) continue;
+    const seg = segundaDaSemana(v.data);
+    if (!semanas[seg]) semanas[seg] = { segunda: seg, receitaTotal: 0, receita: 0, custo: 0 };
+    const s = semanas[seg];
+    s.receitaTotal += v.total || 0;
+    if (!v.fichaId || v.ignorado) continue;
+    const cpp = custoFicha[v.fichaId];
+    if (!(cpp > 0)) continue;  // ficha apagada ou sem custo
+    s.receita += v.total || 0;
+    s.custo += (v.quantidade || 0) * cpp;
+  }
+  return Object.values(semanas)
+    .sort((a, b) => b.segunda.localeCompare(a.segunda))
+    .slice(0, maxSemanas)
+    .map(s => ({
+      ...s,
+      cmv: s.receita > 0 ? s.custo / s.receita : null,
+      cobertura: s.receitaTotal > 0 ? s.receita / s.receitaTotal : 0
+    }));
+}
+
+function renderEvolucaoSemanalCMV() {
+  const el = $('cmv-evolucao-semanal');
+  if (!el) return;
+  const alvoGlobal = configPrecificacao.cmvAlvo || 0.30;
+  const semanas = calcularCMVSemanal(12);
+  let html = `<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px;flex-wrap:wrap;gap:6px">`;
+  html += `<span style="font-size:13px;font-weight:700;color:var(--wine)">📅 CMV semana a semana</span>`;
+  html += `<span style="font-size:10.5px;color:var(--muted)">seg–dom · últimas ${semanas.length} semanas · alvo ${Math.round(alvoGlobal * 100)}% · toque numa semana pra abrir</span>`;
+  html += `</div>`;
+  if (!semanas.length) {
+    el.innerHTML = html + `<div class="empty-msg">Sem vendas importadas</div>`;
+    return;
+  }
+  const maxCmv = Math.max(alvoGlobal * 1.5, ...semanas.map(s => s.cmv || 0));
+  const semanaAtual = segundaDaSemana(isoLocal(new Date()));
+  html += `<table class="cmv-tabela"><thead><tr><th>Semana</th><th class="num">Receita c/ custo</th><th class="num">Custo</th><th class="num">CMV</th><th style="width:28%"></th><th class="num">Cobertura</th></tr></thead><tbody>`;
+  for (const s of semanas) {
+    const selecionada = cmvPeriodoTipo === 'semana-especifica' && cmvSemanaEspecifica === s.segunda;
+    let cor = 'background:#f1efe8;color:var(--muted)', barra = '#c9c6bd';
+    if (s.cmv != null) {
+      const ratio = s.cmv / alvoGlobal;
+      if (ratio < 0.80) { cor = 'background:#dcfce7;color:#173404'; barra = '#4d9a2e'; }
+      else if (ratio < 1.0) { cor = 'background:#fef9c3;color:#854F0B'; barra = '#E9A93A'; }
+      else if (ratio < 1.2) { cor = 'background:#fed7aa;color:#633806'; barra = '#e08a3c'; }
+      else { cor = 'background:#fecaca;color:#791F1F'; barra = '#c0392b'; }
+    }
+    const larg = s.cmv != null ? Math.min(100, (s.cmv / maxCmv) * 100) : 0;
+    const posAlvo = Math.min(100, (alvoGlobal / maxCmv) * 100);
+    const tagAtual = s.segunda === semanaAtual ? ' <span style="font-size:9.5px;color:var(--muted)">(em andamento)</span>' : '';
+    html += `<tr data-action="cmv-abrir-semana" data-semana="${s.segunda}" style="cursor:pointer;${selecionada ? 'background:var(--gold-soft)' : ''}">`;
+    html += `<td><strong>${nomeSemana(s.segunda)}</strong>${tagAtual}</td>`;
+    html += `<td class="num">${fmtMoeda(s.receita)}</td>`;
+    html += `<td class="num">${fmtMoeda(s.custo)}</td>`;
+    html += `<td class="num"><span style="display:inline-block;padding:2px 7px;border-radius:6px;font-weight:700;${cor}">${s.cmv != null ? (s.cmv * 100).toFixed(1) + '%' : '—'}</span></td>`;
+    html += `<td><div style="position:relative;height:10px;background:#f1efe8;border-radius:5px"><div style="width:${larg}%;height:100%;background:${barra};border-radius:5px"></div><div title="Alvo" style="position:absolute;top:-3px;bottom:-3px;left:${posAlvo}%;width:2px;background:var(--wine)"></div></div></td>`;
+    html += `<td class="num" style="color:${s.cobertura < 0.8 ? '#854F0B' : 'var(--muted)'}">${Math.round(s.cobertura * 100)}%</td>`;
+    html += `</tr>`;
+  }
+  html += `</tbody></table>`;
+  html += `<div style="font-size:10.5px;color:var(--muted);margin-top:8px;font-style:italic">💡 CMV = custo ÷ receita só dos pratos com ficha e custo calculado. Cobertura = quanto da receita da semana entrou no cálculo. O custo usa os preços atuais dos insumos.</div>`;
+  el.innerHTML = html;
 }
 
 // Lista os meses disponíveis (com pelo menos uma venda)
@@ -4685,6 +4786,21 @@ function renderCMVReal() {
   // Mostra/esconde select de mês específico
   selectMeses.style.display = cmvPeriodoTipo === 'mes-especifico' ? 'inline-block' : 'none';
 
+  // v16: select de semanas
+  const semanasDisponiveis = listarSemanasDisponiveis();
+  const selectSemanas = $('cmv-filtro-semana');
+  if (selectSemanas.options.length !== semanasDisponiveis.length || selectSemanas.options.length === 0) {
+    selectSemanas.innerHTML = semanasDisponiveis
+      .map(s => `<option value="${s}">${nomeSemana(s)}</option>`)
+      .join('');
+  }
+  if (cmvPeriodoTipo === 'semana-especifica' && !cmvSemanaEspecifica && semanasDisponiveis.length > 0) {
+    cmvSemanaEspecifica = semanasDisponiveis[0];
+  }
+  if (cmvSemanaEspecifica) selectSemanas.value = cmvSemanaEspecifica;
+  selectSemanas.style.display = cmvPeriodoTipo === 'semana-especifica' ? 'inline-block' : 'none';
+  $('cmv-filtro-periodo').value = cmvPeriodoTipo;
+
   // Texto do período
   const hoje = new Date();
   const NOMES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
@@ -4694,10 +4810,16 @@ function renderCMVReal() {
     periodoTxt = `${NOMES[hoje.getMonth()]} ${hoje.getFullYear()}`;
   } else if (cmvPeriodoTipo === 'mes-especifico' && cmvMesEspecifico) {
     periodoTxt = nomeMes(cmvMesEspecifico);
+  } else if (cmvPeriodoTipo === 'semana-atual') {
+    periodoTxt = `Semana ${nomeSemana(segundaDaSemana(isoLocal(hoje)))} (em andamento)`;
+  } else if (cmvPeriodoTipo === 'semana-especifica' && cmvSemanaEspecifica) {
+    periodoTxt = `Semana ${nomeSemana(cmvSemanaEspecifica)}`;
   } else {
     periodoTxt = `Todo histórico (${vendasDias.length} dias)`;
   }
   $('cmv-periodo-texto').textContent = periodoTxt;
+
+  renderEvolucaoSemanalCMV();
 
   // Empty state se não tem vendas vinculadas
   if (!vendas.length) {
@@ -4778,9 +4900,18 @@ function renderCMVReal() {
 
   // Aviso de cobertura
   const aviso = $('cmv-aviso-cobertura');
+  let avisoHtml = '';
   if (r.cobertura < 0.80) {
-    const naoVinculada = r.receitaTotal - r.receitaVinculada;
-    aviso.innerHTML = `ℹ️ <strong>Cobertura ${Math.round(r.cobertura * 100)}%</strong> — ${fmtMoeda(naoVinculada)} de receita ainda não tem ficha vinculada. Para análise mais precisa, vincule mais produtos em <strong>🔗 Vínculos</strong>.`;
+    const naoVinculada = r.receitaTotal - r.receitaVinculada - r.receitaSemCusto;
+    avisoHtml += `ℹ️ <strong>Cobertura ${Math.round(r.cobertura * 100)}%</strong> — ${fmtMoeda(Math.max(0, naoVinculada))} de receita ainda não tem ficha vinculada. Para análise mais precisa, vincule mais produtos em <strong>🔗 Vínculos</strong>.`;
+  }
+  if (r.pratosSemCusto.length) {
+    const nomes = r.pratosSemCusto.slice(0, 8).map(p => escHtml(p.nome)).join(', ');
+    const mais = r.pratosSemCusto.length > 8 ? ` e +${r.pratosSemCusto.length - 8}` : '';
+    avisoHtml += `${avisoHtml ? '<br>' : ''}⚠ <strong>${r.pratosSemCusto.length} prato(s) fora do CMV</strong> (${fmtMoeda(r.receitaSemCusto)}) — vinculados, mas a ficha não tem custo (sem ingredientes ou sem preço): ${nomes}${mais}.`;
+  }
+  if (avisoHtml) {
+    aviso.innerHTML = avisoHtml;
     aviso.style.display = 'block';
   } else {
     aviso.style.display = 'none';
@@ -6781,6 +6912,18 @@ function setupEventos() {
   $('cmv-filtro-mes').addEventListener('change', e => {
     cmvMesEspecifico = e.target.value;
     renderCMVReal();
+  });
+  $('cmv-filtro-semana').addEventListener('change', e => {
+    cmvSemanaEspecifica = e.target.value;
+    renderCMVReal();
+  });
+  $('cmv-evolucao-semanal').addEventListener('click', e => {
+    const tr = e.target.closest('[data-action="cmv-abrir-semana"]');
+    if (!tr) return;
+    cmvPeriodoTipo = 'semana-especifica';
+    cmvSemanaEspecifica = tr.dataset.semana;
+    renderCMVReal();
+    $('cmv-filtro-periodo').scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
   $('cli-periodo').addEventListener('change', aplicarPeriodoClientes);
   ['cli-de', 'cli-ate'].forEach(id => { const el = $(id); if (el) el.addEventListener('change', () => { $('cli-periodo').value = 'custom'; renderClientes(); }); });

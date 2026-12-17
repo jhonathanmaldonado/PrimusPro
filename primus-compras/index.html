@@ -1960,11 +1960,14 @@
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px;padding:10px 14px;background:#fff;border:1px solid var(--line);border-radius:10px">
           <span style="font-size:12px;color:var(--muted);font-weight:600">Período:</span>
           <select id="cmv-filtro-periodo" style="padding:6px 10px;font-size:13px;border:1px solid var(--line);border-radius:6px;background:#fff">
-            <option value="mes-atual">Mês atual</option>
+            <option value="semana-atual">Semana atual</option>
+            <option value="semana-especifica">Semana específica</option>
+            <option value="mes-atual" selected>Mês atual</option>
             <option value="mes-especifico">Mês específico</option>
             <option value="todos">Todo o histórico</option>
           </select>
           <select id="cmv-filtro-mes" style="padding:6px 10px;font-size:13px;border:1px solid var(--line);border-radius:6px;background:#fff;display:none"></select>
+          <select id="cmv-filtro-semana" style="padding:6px 10px;font-size:13px;border:1px solid var(--line);border-radius:6px;background:#fff;display:none"></select>
           <span style="flex:1;text-align:right;font-size:11px;color:var(--muted)" id="cmv-periodo-texto">—</span>
         </div>
 
@@ -2009,6 +2012,9 @@
 
         <!-- Aviso de cobertura baixa -->
         <div id="cmv-aviso-cobertura" style="display:none;background:#fef3c7;border:1px solid #f0c674;border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:12px;color:#854F0B;line-height:1.5"></div>
+
+        <!-- CMV semana a semana (v16) -->
+        <div id="cmv-evolucao-semanal" style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px"></div>
 
         <!-- Tabela por prato -->
         <div style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px">
