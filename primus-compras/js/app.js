@@ -5000,17 +5000,20 @@ function calcularAnalises() {
     demandaPorDia[diaSemana] += v.total || 0;
   }
 
-  // 📊 MATRIZ BCG (engenharia de cardápio): popularidade × margem unitária
+  // 📊 MATRIZ BCG (engenharia de cardápio): popularidade × margem %
+  // v14: eixo de margem em % da receita (1 − CMV real), não mais R$/un —
+  // R$/un punia petiscos/individuais frente às peixadas inteiras.
   const pratosBcg = pratos.map(p => ({
     ...p,
-    margemUnit: p.quantidade > 0 ? (p.receita - p.custo) / p.quantidade : 0
+    margemUnit: p.quantidade > 0 ? (p.receita - p.custo) / p.quantidade : 0,
+    margemPct: p.receita > 0 ? (p.receita - p.custo) / p.receita : 0
   }));
   const popMedia = pratosBcg.reduce((s, p) => s + p.quantidade, 0) / pratosBcg.length;
-  const margemMedia = pratosBcg.reduce((s, p) => s + p.margemUnit, 0) / pratosBcg.length;
+  const margemMedia = pratosBcg.reduce((s, p) => s + p.margemPct, 0) / pratosBcg.length;
   const bcg = { estrela: [], vaca: [], interrogacao: [], abacaxi: [], popMedia, margemMedia };
   for (const p of pratosBcg) {
     const popAlta = p.quantidade >= popMedia;
-    const margemAlta = p.margemUnit >= margemMedia;
+    const margemAlta = p.margemPct >= margemMedia;
     if (popAlta && margemAlta) bcg.estrela.push(p);
     else if (popAlta && !margemAlta) bcg.vaca.push(p);
     else if (!popAlta && margemAlta) bcg.interrogacao.push(p);
@@ -5018,7 +5021,7 @@ function calcularAnalises() {
   }
   bcg.estrela.sort((x, y) => y.receita - x.receita);
   bcg.vaca.sort((x, y) => y.quantidade - x.quantidade);
-  bcg.interrogacao.sort((x, y) => y.margemUnit - x.margemUnit);
+  bcg.interrogacao.sort((x, y) => y.margemPct - x.margemPct);
   bcg.abacaxi.sort((x, y) => x.quantidade - y.quantidade);
 
   return {
@@ -5101,7 +5104,7 @@ function renderAnalises() {
         for (const p of lista.slice(0, 10)) {
           c += `<div style="display:flex;justify-content:space-between;gap:6px;font-size:11px;padding:3px 0;border-top:1px solid rgba(0,0,0,.06)">`;
           c += `<span style="font-weight:600;color:#2a2a2a">${escHtml(p.nome)}</span>`;
-          c += `<span style="color:var(--muted);white-space:nowrap">${Math.round(p.quantidade)} un · ${fmtMoeda(p.margemUnit)}/un</span>`;
+          c += `<span style="color:var(--muted);white-space:nowrap">${Math.round(p.quantidade)} un · ${(p.margemPct * 100).toFixed(0)}% · ${fmtMoeda(p.margemUnit)}/un</span>`;
           c += `</div>`;
         }
         if (lista.length > 10) c += `<div style="font-size:10.5px;color:var(--muted);margin-top:4px">+${lista.length - 10} mais</div>`;
@@ -5112,7 +5115,7 @@ function renderAnalises() {
 
     html += `<div class="analise-section">`;
     html += `<div class="analise-section-titulo">📊 Matriz BCG do cardápio <span class="analise-section-subtitulo">(popularidade × margem · ${periodoTxt})</span></div>`;
-    html += `<div style="font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.5">Cada prato vinculado cai num quadrante conforme vende <b>mais ou menos que a média</b> (${Math.round(bcg.popMedia)} un no período) e tem margem por unidade <b>acima ou abaixo da média</b> (${fmtMoeda(bcg.margemMedia)}/un).</div>`;
+    html += `<div style="font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.5">Cada prato vinculado cai num quadrante conforme vende <b>mais ou menos que a média</b> (${Math.round(bcg.popMedia)} un no período) e tem margem % <b>acima ou abaixo da média</b> (${(bcg.margemMedia * 100).toFixed(1)}% da receita).</div>`;
     html += `<div style="display:flex;gap:7px;align-items:stretch">`;
     html += `<div style="display:flex;align-items:center;justify-content:center;writing-mode:vertical-rl;transform:rotate(180deg);font-size:9.5px;font-weight:700;color:var(--muted);letter-spacing:1.5px">↑ MAIOR MARGEM</div>`;
     html += `<div style="flex:1;min-width:0">`;
@@ -5124,7 +5127,7 @@ function renderAnalises() {
     html += `</div>`;
     html += `<div style="text-align:center;font-size:9.5px;font-weight:700;color:var(--muted);letter-spacing:1.5px;margin-top:5px">MAIOR POPULARIDADE →</div>`;
     html += `</div></div>`;
-    html += `<div style="font-size:10.5px;color:var(--muted);margin-top:8px;font-style:italic">💡 A margem por unidade usa o preço real de venda do período (não o preço de tabela), então reflete descontos e variações.</div>`;
+    html += `<div style="font-size:10.5px;color:var(--muted);margin-top:8px;font-style:italic">💡 Margem % = (receita − custo) ÷ receita, com o preço real de venda do período (não o de tabela). O R$/un aparece só como referência — o valor absoluto está no Produto Âncora e no Top 5.</div>`;
     html += `</div>`;
   }
 
