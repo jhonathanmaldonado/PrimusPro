@@ -1168,6 +1168,9 @@ function renderFichas() {
     html += `<div class="ficha-card-stats">`;
     html += `<span class="ficha-card-stat">Receita: <strong>${fmtMoeda(custoReceita)}</strong></span>`;
     html += `<span class="ficha-card-stat">Porção: <strong>${fmtMoeda(custoPorcao)}</strong></span>`;
+    if ((ficha.precoVenda || 0) > 0) {
+      html += `<span class="ficha-card-stat">Cardápio: <strong>${fmtMoeda(ficha.precoVenda)}</strong></span>`;
+    }
     if (precoSugerido > 0) {
       html += `<span class="ficha-card-stat">Sugerido: <strong>${fmtMoeda(precoSugerido)}</strong></span>`;
     }
@@ -4946,6 +4949,27 @@ function calcularAnalises() {
     demandaPorDia[diaSemana] += v.total || 0;
   }
 
+  // 📊 MATRIZ BCG (engenharia de cardápio): popularidade × margem unitária
+  const pratosBcg = pratos.map(p => ({
+    ...p,
+    margemUnit: p.quantidade > 0 ? (p.receita - p.custo) / p.quantidade : 0
+  }));
+  const popMedia = pratosBcg.reduce((s, p) => s + p.quantidade, 0) / pratosBcg.length;
+  const margemMedia = pratosBcg.reduce((s, p) => s + p.margemUnit, 0) / pratosBcg.length;
+  const bcg = { estrela: [], vaca: [], interrogacao: [], abacaxi: [], popMedia, margemMedia };
+  for (const p of pratosBcg) {
+    const popAlta = p.quantidade >= popMedia;
+    const margemAlta = p.margemUnit >= margemMedia;
+    if (popAlta && margemAlta) bcg.estrela.push(p);
+    else if (popAlta && !margemAlta) bcg.vaca.push(p);
+    else if (!popAlta && margemAlta) bcg.interrogacao.push(p);
+    else bcg.abacaxi.push(p);
+  }
+  bcg.estrela.sort((x, y) => y.receita - x.receita);
+  bcg.vaca.sort((x, y) => y.quantidade - x.quantidade);
+  bcg.interrogacao.sort((x, y) => y.margemUnit - x.margemUnit);
+  bcg.abacaxi.sort((x, y) => x.quantidade - y.quantidade);
+
   return {
     vazio: false,
     receitaTotal,
@@ -4956,7 +4980,8 @@ function calcularAnalises() {
     promocao,
     cmvAlto,
     baixaRotacao,
-    demandaPorDia
+    demandaPorDia,
+    bcg
   };
 }
 
@@ -5009,6 +5034,46 @@ function renderAnalises() {
     html += `<div class="ancora-stats"><strong>${fmtMoeda(a.ancora.receita)}</strong> em receita · CMV <strong>${(a.ancora.cmv * 100).toFixed(1)}%</strong> · ${Math.round(a.ancora.quantidade)} vendas</div>`;
     html += `<div class="ancora-contribui">Responde por ${a.ancora.pctReceita.toFixed(1)}% da sua receita vinculada</div>`;
     html += `<div class="ancora-stars">${stars} Carro-chefe</div>`;
+    html += `</div>`;
+  }
+
+  // 📊 MATRIZ BCG DO CARDÁPIO (engenharia de cardápio)
+  const bcg = a.bcg;
+  if (bcg && (bcg.estrela.length + bcg.vaca.length + bcg.interrogacao.length + bcg.abacaxi.length) > 0) {
+    const celulaBcg = (emoji, nome, acao, lista, cHeader, cBg, cBorda) => {
+      let c = `<div style="background:${cBg};border:1px solid ${cBorda};border-radius:10px;padding:10px 11px">`;
+      c += `<div style="font-weight:700;color:${cHeader};font-size:12.5px">${emoji} ${nome} <span style="font-weight:400;color:var(--muted)">(${lista.length})</span></div>`;
+      c += `<div style="font-size:10.5px;color:${cHeader};opacity:.85;margin:2px 0 7px;line-height:1.35">${acao}</div>`;
+      if (!lista.length) {
+        c += `<div style="font-size:11px;color:var(--muted);font-style:italic">— nenhum prato aqui</div>`;
+      } else {
+        for (const p of lista.slice(0, 10)) {
+          c += `<div style="display:flex;justify-content:space-between;gap:6px;font-size:11px;padding:3px 0;border-top:1px solid rgba(0,0,0,.06)">`;
+          c += `<span style="font-weight:600;color:#2a2a2a">${escHtml(p.nome)}</span>`;
+          c += `<span style="color:var(--muted);white-space:nowrap">${Math.round(p.quantidade)} un · ${fmtMoeda(p.margemUnit)}/un</span>`;
+          c += `</div>`;
+        }
+        if (lista.length > 10) c += `<div style="font-size:10.5px;color:var(--muted);margin-top:4px">+${lista.length - 10} mais</div>`;
+      }
+      c += `</div>`;
+      return c;
+    };
+
+    html += `<div class="analise-section">`;
+    html += `<div class="analise-section-titulo">📊 Matriz BCG do cardápio <span class="analise-section-subtitulo">(popularidade × margem · ${periodoTxt})</span></div>`;
+    html += `<div style="font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.5">Cada prato vinculado cai num quadrante conforme vende <b>mais ou menos que a média</b> (${Math.round(bcg.popMedia)} un no período) e tem margem por unidade <b>acima ou abaixo da média</b> (${fmtMoeda(bcg.margemMedia)}/un).</div>`;
+    html += `<div style="display:flex;gap:7px;align-items:stretch">`;
+    html += `<div style="display:flex;align-items:center;justify-content:center;writing-mode:vertical-rl;transform:rotate(180deg);font-size:9.5px;font-weight:700;color:var(--muted);letter-spacing:1.5px">↑ MAIOR MARGEM</div>`;
+    html += `<div style="flex:1;min-width:0">`;
+    html += `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">`;
+    html += celulaBcg('❓', 'Interrogação', 'Lucra bem, mas vende pouco → promova ou dê destaque no cardápio.', bcg.interrogacao, '#854F0B', '#fff7e6', '#f0cf7a');
+    html += celulaBcg('⭐', 'Estrela', 'Carro-chefe: vende muito e lucra bem → mantenha e valorize.', bcg.estrela, '#166534', '#e9f6ea', '#9fd39a');
+    html += celulaBcg('🍍', 'Abacaxi', 'Vende e lucra pouco → reformule, reposicione ou tire.', bcg.abacaxi, '#991b1b', '#fdecec', '#f3b4b4');
+    html += celulaBcg('🐄', 'Vaca-leiteira', 'Vende muito, mas lucra pouco → ajuste preço ou reduza custo.', bcg.vaca, '#1e40af', '#eaf1fb', '#b3cdef');
+    html += `</div>`;
+    html += `<div style="text-align:center;font-size:9.5px;font-weight:700;color:var(--muted);letter-spacing:1.5px;margin-top:5px">MAIOR POPULARIDADE →</div>`;
+    html += `</div></div>`;
+    html += `<div style="font-size:10.5px;color:var(--muted);margin-top:8px;font-style:italic">💡 A margem por unidade usa o preço real de venda do período (não o preço de tabela), então reflete descontos e variações.</div>`;
     html += `</div>`;
   }
 
