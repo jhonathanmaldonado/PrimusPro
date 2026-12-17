@@ -205,6 +205,31 @@ async function enviarTelegram(token, chatPadrao, texto) {
 }
 
 
+// ===== LACUNA DE CONTAGEM (folga de quem conta) =====
+// Dias COM VENDA estritamente entre duas datas. Dia com venda = a casa abriu.
+// Se entre o último FINAL contado e o INÍCIO de hoje teve dia aberto sem contagem,
+// a virada D-1 não compara: as vendas desses dias apareceriam como "faltou".
+// Mesma regra de primus-sistema/js/db.js (diasComVendaEntre).
+async function diasComVendaEntre(depoisDe, antesDe) {
+  if (!depoisDe || !antesDe || depoisDe >= antesDe) return [];
+  const snap = await db.collection("primus_vendas")
+    .where(FieldPath.documentId(), ">", depoisDe)
+    .where(FieldPath.documentId(), "<", antesDe)
+    .select().get();
+  const dias = [];
+  snap.forEach((d) => { if (/^\d{4}-\d{2}-\d{2}$/.test(d.id)) dias.push(d.id); });
+  return dias.sort();
+}
+
+function textoViradaSemComparacao(titulo, dataAtual, dataFinal, lacuna) {
+  const fmt = (iso) => { const p = String(iso).split("-"); return p.length === 3 ? `${p[2]}/${p[1]}` : iso; };
+  const dias = lacuna.map(fmt);
+  const lista = dias.length === 1 ? dias[0] : `${dias.slice(0, -1).join(", ")} e ${dias[dias.length - 1]}`;
+  return `⏭️ <b>${titulo} — ${fmt(dataAtual)}</b>\n` +
+    `Sem comparação: ${dias.length === 1 ? "teve venda em" : "teve venda nos dias"} ${lista} sem contagem de final ` +
+    `(o último final é de ${fmt(dataFinal)}). A virada volta amanhã.`;
+}
+
 async function enviarDiferencasD1(cIni, token, chatId) {
   const dataIni = cIni && cIni.data;
   if (!dataIni) return;
@@ -221,6 +246,12 @@ async function enviarDiferencasD1(cIni, token, chatId) {
     if (maisNovo) finAnt = c;
   });
   if (!finAnt) { console.log("[D-1] sem FIN anterior — nada a comparar"); return; }
+
+  const lacuna = await diasComVendaEntre(finAnt.data, dataIni);
+  if (lacuna.length) {
+    await enviarTelegram(token, chatId, textoViradaSemComparacao("Virada D-1", dataIni, finAnt.data, lacuna));
+    return;
+  }
 
   // Consumo interno do dia do FIN anterior (abatido do final, como na auditoria).
   let consumoAnt = {};
@@ -287,6 +318,20 @@ function extrairCamposSorvetes(contagem) {
   return out;
 }
 
+// Folha de sorvete em 2 tempos: INÍCIO de manhã, FINAL à noite (mesmo doc 'sorv').
+// Completa = tem o FINAL (finalEm, ou chaves __fin nas folhas antigas de uma vez só).
+function sorvTemFinal(c) {
+  if (!c) return false;
+  if (c.finalEm) return true;
+  return Object.keys(c.itens || {}).some((k) => k.endsWith("__fin"));
+}
+
+// Assinatura do INÍCIO da folha (pra saber se o início mudou numa gravação)
+function assinaturaInicioSorv(c) {
+  const campos = extrairCamposSorvetes(c);
+  return JSON.stringify(Object.keys(campos).sort().map((s) => [s, campos[s].ini || 0]));
+}
+
 // Virada D-1 dos SORVETES/EMBALAGENS: dispara ao lançar a folha 'sorv'.
 // Compara o início desta folha com o FINAL da folha de sorvete anterior.
 // (Sem desconto de consumo — igual à auditoria de virada dos sorvetes.)
@@ -305,6 +350,12 @@ async function enviarDiferencasD1Sorvetes(cSorv, token, chatId) {
     if (maisNovo) sorvAnt = c;
   });
   if (!sorvAnt) { console.log("[D-1 sorv] sem folha anterior \u2014 nada a comparar"); return; }
+
+  const lacuna = await diasComVendaEntre(sorvAnt.data, dataAtual);
+  if (lacuna.length) {
+    await enviarTelegram(token, chatId, textoViradaSemComparacao("Virada D-1 Sorvetes/Embalagens", dataAtual, sorvAnt.data, lacuna));
+    return;
+  }
 
   const atu = extrairCamposSorvetes(cSorv);
   const ant = extrairCamposSorvetes(sorvAnt);
@@ -352,32 +403,33 @@ async function enviarDiferencasD1Sorvetes(cSorv, token, chatId) {
 // --- Catálogo base: CÓPIA de primus-sistema/js/produtos.js (BEBIDAS e SORVETES).
 // Produto novo criado pelo painel NÃO precisa vir pra cá (vem dos overrides).
 // Só atualizar esta lista se alguém editar o produtos.js no código.
+// unidCompra/porCaixa: cópia de produtos.js (arredonda a previsão de compra pra caixa cheia)
 const CATALOGO_BEBIDAS = [
-  { nome: "Louvada Primus", grupo: "🍺 Cervejas" },
-  { nome: "Heineken 600ml", grupo: "🍺 Cervejas" },
-  { nome: "Original", grupo: "🍺 Cervejas" },
-  { nome: "Heineken Zero Long Neck", grupo: "🍺 Cervejas" },
-  { nome: "Louvada German", grupo: "🍺 Cervejas" },
-  { nome: "Louvada Hop Zero", grupo: "🍺 Cervejas" },
-  { nome: "Stella SG Longneck", grupo: "🍺 Cervejas" },
-  { nome: "Coca Cola KS", grupo: "🔷 Refrigerantes KS" },
-  { nome: "Coca Cola KS Zero", grupo: "🔷 Refrigerantes KS" },
-  { nome: "Fanta Laranja KS", grupo: "🔷 Refrigerantes KS" },
-  { nome: "Sprite KS", grupo: "🔷 Refrigerantes KS" },
-  { nome: "Kuat KS", grupo: "🔷 Refrigerantes KS" },
-  { nome: "Coca Cola Lata", grupo: "🥤 Refrigerantes" },
-  { nome: "Coca Cola Zero Lata", grupo: "🥤 Refrigerantes" },
-  { nome: "Fanta Laranja Lata", grupo: "🥤 Refrigerantes" },
-  { nome: "Água Tônica", grupo: "💧 Especiais" },
-  { nome: "Schweppes Citrus", grupo: "💧 Especiais" },
-  { nome: "Sprite Lemon Fresch", grupo: "💧 Especiais" },
-  { nome: "Água Prata Com Gás", grupo: "💧 Águas" },
-  { nome: "Água Prata Sem Gás", grupo: "💧 Águas" },
-  { nome: "Água Premium Com Gás", grupo: "💧 Águas" },
-  { nome: "Água Premium Sem Gás", grupo: "💧 Águas" },
-  { nome: "Kombucha Guaraná", grupo: "🌿 Kombuchas" },
-  { nome: "Kombucha Morango", grupo: "🌿 Kombuchas" },
-  { nome: "Kombucha de Limão", grupo: "🌿 Kombuchas" },
+  { nome: "Louvada Primus", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Heineken 600ml", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Original", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Heineken Zero Long Neck", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Louvada German", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Louvada Hop Zero", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Stella SG Longneck", grupo: "🍺 Cervejas", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Coca Cola KS", grupo: "🔷 Refrigerantes KS", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Coca Cola KS Zero", grupo: "🔷 Refrigerantes KS", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Fanta Laranja KS", grupo: "🔷 Refrigerantes KS", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Sprite KS", grupo: "🔷 Refrigerantes KS", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Kuat KS", grupo: "🔷 Refrigerantes KS", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Coca Cola Lata", grupo: "🥤 Refrigerantes", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Coca Cola Zero Lata", grupo: "🥤 Refrigerantes", unidCompra: "fardo", porCaixa: 6 },
+  { nome: "Fanta Laranja Lata", grupo: "🥤 Refrigerantes", unidCompra: "fardo", porCaixa: 6 },
+  { nome: "Água Tônica", grupo: "💧 Especiais", unidCompra: "fardo", porCaixa: 12 },
+  { nome: "Schweppes Citrus", grupo: "💧 Especiais", unidCompra: "fardo", porCaixa: 6 },
+  { nome: "Sprite Lemon Fresch", grupo: "💧 Especiais", unidCompra: "fardo", porCaixa: 6 },
+  { nome: "Água Prata Com Gás", grupo: "💧 Águas", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Água Prata Sem Gás", grupo: "💧 Águas", unidCompra: "caixa", porCaixa: 24 },
+  { nome: "Água Premium Com Gás", grupo: "💧 Águas", unidCompra: "fardo", porCaixa: 12 },
+  { nome: "Água Premium Sem Gás", grupo: "💧 Águas", unidCompra: "fardo", porCaixa: 12 },
+  { nome: "Kombucha Guaraná", grupo: "🌿 Kombuchas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Kombucha Morango", grupo: "🌿 Kombuchas", unidCompra: "caixa", porCaixa: 12 },
+  { nome: "Kombucha de Limão", grupo: "🌿 Kombuchas", unidCompra: "caixa", porCaixa: 12 },
   { nome: "Cappuccino", grupo: "☕ Cafés" },
   { nome: "Café Ameno", grupo: "☕ Cafés" },
   { nome: "Café Forza", grupo: "☕ Cafés" },
@@ -578,7 +630,7 @@ function blocoSecao(titulo, linhas) {
 }
 
 const msDe = (ts) => (ts && ts.toMillis ? ts.toMillis() : 0);
-const momentoContagem = (c) => Math.max(msDe(c && c.criadoEm), msDe(c && c.editadoEm));
+const momentoContagem = (c) => Math.max(msDe(c && c.criadoEm), msDe(c && c.editadoEm), msDe(c && c.finalEm));
 
 // Monta o texto da diferença do dia (ou null se nada estiver completo).
 // sobDemanda = pedido pelo botao 📋 Diferenca do Primus Avisos: sempre devolve um texto
@@ -615,7 +667,7 @@ async function montarDiferencaDia(dia, sobDemanda = false) {
   const avisoParcial = "vendas gravadas antes da contagem final (parcial) \u2014 mande /vendas de novo";
 
   const temBebidas = !!(cIni && cFin) && !vendaAtrasada(cFin);
-  const temSorvetes = !!cSorv && !vendaAtrasada(cSorv);
+  const temSorvetes = sorvTemFinal(cSorv) && !vendaAtrasada(cSorv);
   if (!temBebidas && !temSorvetes && !sobDemanda) {
     console.log(`[diferenca ${dia}] dia ainda incompleto (ini:${!!cIni} fin:${!!cFin} sorv:${!!cSorv} vendas-parcial:${cFin ? vendaAtrasada(cFin) : "-"})`);
     return null;
@@ -648,10 +700,21 @@ async function montarDiferencaDia(dia, sobDemanda = false) {
     const ehEmb = (r) => /embalage/i.test(r.grupo);
     partes.push(blocoSecao("\ud83c\udf68 <b>Sorvetes</b>", linhas.filter((r) => !ehEmb(r))));
     partes.push(blocoSecao("\ud83d\udce6 <b>Embalagens</b>", linhas.filter(ehEmb)));
+  } else if (cSorv && !sorvTemFinal(cSorv)) {
+    partes.push("\ud83c\udf68 <b>Sorvetes e embalagens</b>\n\u23f3 aguardando o FINAL de sorvete");
   } else if (cSorv) {
     partes.push(`\ud83c\udf68 <b>Sorvetes e embalagens</b>\n\u23f3 ${avisoParcial}`);
   } else {
     partes.push("\ud83c\udf68 <b>Sorvetes e embalagens</b>\n\u23f3 aguardando a folha de sorvete");
+  }
+
+  // Domingo: previsão de compra de bebidas pra próxima semana (estoque = final de hoje)
+  if (temBebidas && ehDomingo(dia)) {
+    try {
+      partes.push(await montarPrevisaoCompra(dia, cFin, catalogo.bebidas));
+    } catch (e) {
+      console.error(`[compra ${dia}] erro na previsão:`, e);
+    }
   }
 
   const p = dia.split("-");
@@ -662,6 +725,119 @@ async function montarDiferencaDia(dia, sobDemanda = false) {
     `<i>in\u00edcio + entradas \u2212 vendas \u2212 consumo \u00d7 final contado</i>\n\n` +
     partes.join("\n\n") +
     `\n\n\ud83d\udd34 faltou \u00b7 \ud83d\udfe1 sobrou \u00b7 \u26a0\ufe0f cr\u00edtico (5+)`;
+}
+
+// ===== PREVISÃO DE COMPRA DE BEBIDAS (domingo, junto com a diferença do dia) =====
+// MESMA regra da Lista de Compras (primus-sistema/js/compras.js) — mudar nos dois:
+//   estoque  = FINAL contado de domingo
+//   consumo  = vendido no PDV nos últimos 14 dias ÷ dias com venda (média por dia aberto)
+//   compra   = consumo × cobertura − estoque, arredondada pra caixa/fardo cheio
+//   cobertura = dias abertos na próxima semana (seg–dom) + 20%
+//              (normal qua–dom = 5 → 6; semana aberta todo dia = 7 → 8,4)
+// Agrupado pelos fornecedores cadastrados na Lista de Compras.
+const JANELA_COMPRA_DIAS = 14;
+const FOLGA_COMPRA = 1.2;
+function diasAbertosProximaSemana(dia) {
+  let n = 0;
+  for (let i = 1; i <= 7; i++) if (casaAbre(isoMenosDias(dia, -i))) n++;
+  return n;
+}
+
+function slugsSemelhantes(a, b) {   // cópia de compras.js
+  if (a === b) return true;
+  const norm = (x) => x.replace(/[_\d]+/g, "").replace(/s$/, "");
+  return norm(a) === norm(b);
+}
+
+function totalBebidaContagem(v) {
+  if (!v || typeof v !== "object") return 0;
+  if (typeof v.total === "number" && v.total > 0) return v.total;
+  return (v.est || 0) + (v.frPrinc || 0) + (v.frAux || 0) + (v.fr || 0);
+}
+
+function isoMenosDias(iso, n) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d - n));
+  return dt.toISOString().slice(0, 10);
+}
+
+function calcularPrevisaoCompra(cFin, vendasJanela, bebidas, fornecedores, cobertura) {
+  const consumo = {};
+  const dias = new Set();
+  vendasJanela.forEach((v) => {
+    dias.add(v.id);
+    (v.produtos || []).forEach((p) => {
+      const sp = slugify(p.nome);
+      consumo[sp] = (consumo[sp] || 0) + (Number(p.qtd) || 0);
+    });
+  });
+  const qtdDias = Math.max(dias.size, 1);
+
+  const fornDe = {};
+  (fornecedores || []).forEach((f) => (f.produtos || []).forEach((sl) => { fornDe[sl] = f.nome; }));
+
+  const itens = [];
+  bebidas.forEach((b) => {
+    const slug = slugify(b.nome);
+    const estoque = totalBebidaContagem(((cFin && cFin.itens) || {})[slug]);
+    let vendido = consumo[slug] || 0;
+    if (!vendido) {
+      vendido = Object.keys(consumo).filter((s) => slugsSemelhantes(s, slug))
+        .reduce((t, s) => t + consumo[s], 0);
+    }
+    const bruto = Math.max(0, Math.ceil((vendido / qtdDias) * cobertura - estoque));
+    if (!bruto) return;
+    const por = Number(b.porCaixa) || 0;
+    const porCaixa = b.unidCompra && por > 1;
+    const qtd = porCaixa ? Math.ceil(bruto / por) * por : bruto;
+    itens.push({
+      nome: b.nome, estoque, qtd, fornecedor: fornDe[slug] || null,
+      caixas: porCaixa ? qtd / por : null, unid: b.unidCompra === "fardo" ? "fardo" : "cx",
+    });
+  });
+  return itens;
+}
+
+function textoPrevisaoCompra(itens, diasAbertos) {
+  const titulo = "🛒 <b>Previsão de compra — bebidas</b>\n" +
+    `<i>próxima semana (${diasAbertos} dias abertos) + 20% · estoque = final de hoje</i>`;
+  if (!itens.length) return `${titulo}\n\n✅ Nenhuma bebida precisa de compra pra semana.`;
+  const grupos = {};
+  itens.forEach((i) => { const k = i.fornecedor || "Sem fornecedor"; (grupos[k] = grupos[k] || []).push(i); });
+  const nomes = Object.keys(grupos).sort((a, b) =>
+    a === "Sem fornecedor" ? 1 : b === "Sem fornecedor" ? -1 : a.localeCompare(b, "pt-BR"));
+  const blocos = nomes.map((n) => {
+    const linhas = grupos[n].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR")).map((i) => {
+      const plural = i.unid === "fardo" ? (i.caixas === 1 ? "fardo" : "fardos") : "cx";
+      const qtd = i.caixas ? `${i.caixas} ${plural} (${i.qtd} un)` : `${i.qtd} un`;
+      return `• ${i.nome}: <b>${qtd}</b> — tem ${i.estoque}`;
+    });
+    return `<b>${n}</b>\n${linhas.join("\n")}`;
+  });
+  return `${titulo}\n\n${blocos.join("\n\n")}`;
+}
+
+async function montarPrevisaoCompra(dia, cFin, bebidas) {
+  const desde = isoMenosDias(dia, JANELA_COMPRA_DIAS - 1);
+  const vSnap = await db.collection("primus_vendas")
+    .where(FieldPath.documentId(), ">=", desde)
+    .where(FieldPath.documentId(), "<=", dia)
+    .select("produtos").get();
+  const vendas = [];
+  vSnap.forEach((d) => vendas.push({ id: d.id, produtos: (d.data() || {}).produtos || [] }));
+  let fornecedores = [];
+  try {
+    const f = await db.collection("primus_compras").doc("fornecedores").get();
+    if (f.exists) fornecedores = f.data().lista || [];
+  } catch (e) { console.error("[compra] erro lendo fornecedores:", e); }
+  const diasAbertos = diasAbertosProximaSemana(dia);
+  return textoPrevisaoCompra(calcularPrevisaoCompra(cFin, vendas, bebidas, fornecedores, diasAbertos * FOLGA_COMPRA), diasAbertos);
+}
+
+// Domingo = último dia da semana
+function ehDomingo(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 0;
 }
 
 async function verificarDiferencaDia(dia) {
@@ -716,7 +892,16 @@ exports.notificarContagem = onDocumentWritten(
       return;
     }
 
-    const tipo = TIPO_LABEL[c.tipo] || (c.tipo || "contagem");
+    // Folha de sorvete em 2 tempos: o que entrou nesta gravação?
+    const antes = (event.data.before && event.data.before.exists) ? (event.data.before.data() || {}) : null;
+    const inicioSorvMudou = c.tipo === "sorv"
+      && (!antes || assinaturaInicioSorv(antes) !== assinaturaInicioSorv(c));
+    const finalSorvEntrou = c.tipo === "sorv" && sorvTemFinal(c)
+      && (!antes || !sorvTemFinal(antes) || msDe(antes.finalEm) !== msDe(c.finalEm));
+    let tipo = TIPO_LABEL[c.tipo] || (c.tipo || "contagem");
+    if (c.tipo === "sorv") {
+      tipo += finalSorvEntrou && !inicioSorvMudou ? " (final)" : (!finalSorvEntrou ? " (início)" : "");
+    }
     const dataFmt = formatarDataBR(c.data);
     const autor = c.autorNome || "Alguém";
 
@@ -738,8 +923,9 @@ exports.notificarContagem = onDocumentWritten(
       }
     }
 
-    // Folha de SORVETE/EMBALAGEM: manda a virada D-1 dos sorvetes.
-    if (c.tipo === "sorv") {
+    // Folha de SORVETE/EMBALAGEM: manda a virada D-1 dos sorvetes — só quando o
+    // INÍCIO entrou ou mudou (o FINAL lançado à noite não repete a virada da manhã).
+    if (c.tipo === "sorv" && inicioSorvMudou) {
       try {
         await enviarDiferencasD1Sorvetes(c, TELEGRAM_TOKEN.value(), TELEGRAM_CHAT_ID.value());
       } catch (e) {
@@ -924,15 +1110,18 @@ exports.lembrete17h = onSchedule(
     // Busca as contagens de hoje e vê quais tipos já existem
     const snap = await db.collection("primus_contagens").where("data", "==", hoje).get();
     const feitos = new Set();
+    let sorvFinalFeito = false;
     snap.forEach((d) => {
       const t = d.data().tipo;
       if (t) feitos.add(t);
+      if (t === "sorv" && sorvTemFinal(d.data())) sorvFinalFeito = true;
     });
 
     const faltam = [];
     if (!feitos.has("ini")) faltam.push("INÍCIO");
     if (!feitos.has("fin")) faltam.push("FINAL");
-    if (!feitos.has("sorv")) faltam.push("SORVETE");
+    if (!feitos.has("sorv")) faltam.push("SORVETE (início e final)");
+    else if (!sorvFinalFeito) faltam.push("SORVETE (final)");
 
     let titulo, corpo;
     if (faltam.length === 0) {
@@ -977,6 +1166,19 @@ const FERIADOS_LOCAIS = {
 };
 // Feriados em que a casa NÃO abre: sem previsão nesses dias.
 const CASA_FECHADA = { "12-25": "Natal", "01-01": "Ano Novo" };
+// Períodos em que a casa abre TODO DIA (inclusive seg/ter). Fora deles: fecha seg e ter
+// (a não ser em feriado). CASA_FECHADA vale sempre. MESMA lista de
+// primus-sistema/js/funcionamento.js — mudar nos dois.
+const ABERTO_TODO_DIA = [
+  { de: "2026-12-01", ate: "2026-12-31" },   // teste: dezembro/2026 aberto de segunda a segunda
+];
+function casaAbre(iso, ehFeriado = false) {
+  if (CASA_FECHADA[iso.slice(5)]) return false;
+  const [y, m, d] = iso.split("-").map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  if (dow !== 1 && dow !== 2) return true;
+  return !!ehFeriado || ABERTO_TODO_DIA.some((p) => iso >= p.de && iso <= p.ate);
+}
 const AMOSTRA_MESMO_DIA = 8; // últimas N ocorrências do mesmo dia da semana
 
 // ---------- datas (sempre 'YYYY-MM-DD', sem fuso) ----------
@@ -1208,7 +1410,7 @@ async function montarPrevisao(dia, sobDemanda = false, opcoes = {}) {
   const todosFeriados = { ...fAnt2, ...fAnt1, ...fAtual, ...(await feriadosDoAno(ano + 1)) };
   const feriado = fAtual[dia] || null;
   const fechadoFeriado = CASA_FECHADA[dia.slice(5)] || null;
-  const aberto = !fechadoFeriado && (!(dow === 1 || dow === 2) || !!feriado);
+  const aberto = casaAbre(dia, !!feriado);
 
   const titulo = `📅 <b>Previsão — ${DIAS_SEMANA_LONGO[dow]}, ${dBR(dia)}</b>`;
   if (!aberto) {
@@ -2536,7 +2738,7 @@ async function projetarMeses(meses, detalhar) {
   const estimar = (d) => {
     const dow = dDow(d), md = d.slice(5);
     if (CASA_FECHADA[md]) return { valor: 0, base: `fechado (${CASA_FECHADA[md]})` };
-    if (!fer[d] && (dow === 1 || dow === 2)) return { valor: 0, base: "fechado" };
+    if (!casaAbre(d, !!fer[d])) return { valor: 0, base: "fechado" };
     const anoAnt = Number(d.slice(0, 4)) - 1;
     let eq = null;
     if (fer[d]) eq = nomeFer[`${anoAnt}|${fer[d]}`] || `${anoAnt}-${md}`;
@@ -2547,6 +2749,10 @@ async function projetarMeses(meses, detalhar) {
     }
     if (eq && hist[eq] && !atip[eq]) return { valor: hist[eq].total * c56, faixa: [hist[eq].total * cMin, hist[eq].total * cMax], base: `${eq} R$${r0(hist[eq].total)}` };
     const m = mediaDow(dow);
+    if (!m && (dow === 1 || dow === 2)) {   // seg/ter aberta sem histórico: usa as quartas (dia mais fraco)
+      const q = mediaDow(3);
+      return { valor: q, faixa: [q * 0.7, q * 1.15], base: "sem histórico desse dia — média das quartas" };
+    }
     return { valor: m, faixa: [m * 0.85, m * 1.15], base: `média recente das ${DIAS_SEMANA_LONGO[dow]}s` };
   };
 

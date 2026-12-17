@@ -15,11 +15,12 @@ import {
   listarAuditoriasFechadas, excluirAuditoriaFechada,
   corrigirItemContagem as corrigirItemContagemDB,
   registrarRecebimento, excluirRecebimento, atualizarRecebimento,
-  salvarConsumoInterno, listarConsumoInternoDia
+  salvarConsumoInterno, listarConsumoInternoDia, diasComVendaEntre
 } from './db.js';
 import { slugify } from './produtos.js';
 import { obterBebidas, obterSorvetes } from './produtos-store.js';
 import { getSessao } from './auth.js';
+import { diaAbertoAnterior } from './funcionamento.js';
 
 // ===== ESTADO =====
 let abaAtiva = 'calendario';    // 'calendario' | 'historico' (detalhe é sub-estado)
@@ -638,20 +639,12 @@ function avisoViradaLonga() {
 }
 
 /**
- * Retorna o dia operacional ANTERIOR a uma data.
- * Regra: Qua-Dom opera. Se a data for Quarta → o anterior é Domingo (pula Seg-Ter).
- * Caso contrário → dia anterior.
- * JS: getDay() = 0 (Dom), 1 (Seg), 2 (Ter), 3 (Qua), 4 (Qui), 5 (Sex), 6 (Sáb)
+ * Retorna o dia operacional ANTERIOR a uma data (o último dia em que a casa abre).
+ * Normal: qua–dom, então a quarta volta pro domingo. Em período aberto todo dia
+ * (funcionamento.js) é só o dia anterior.
  */
 function diaAnteriorOperacional(dataIso) {
-  const [y, m, d] = dataIso.split('-').map(Number);
-  const data = new Date(y, m - 1, d);
-  data.setDate(data.getDate() - 1);
-  // Se cair em Ter ou Seg, volta até Domingo
-  while (data.getDay() === 1 || data.getDay() === 2) {
-    data.setDate(data.getDate() - 1);
-  }
-  return toIso(data);
+  return diaAbertoAnterior(dataIso);
 }
 
 function diffDias(dataA, dataB) {
@@ -796,13 +789,26 @@ async function executarModoOperacional() {
   // mas a auditoria de bebidas continua funcionando normalmente.
 
   // 2) Busca a FIN do DIA OPERACIONAL ANTERIOR (pro cálculo do D-1)
-  const contagemFinAnterior = todasContagens.find(c =>
+  // Se entre ela e o início teve dia COM VENDA sem contagem (folga de quem conta),
+  // ela não é do dia anterior: o D-1 fica "n/c" em vez de mostrar as vendas
+  // desses dias como sumiço.
+  const semLacuna = async (c) => {
+    if (!c) return null;
+    try {
+      const lacuna = await lerComCache(`lacuna|${c.data}|${dataInicio}`, () => diasComVendaEntre(c.data, dataInicio));
+      return lacuna.length ? null : c;
+    } catch (e) {
+      console.warn('[D-1] não deu pra checar dias com venda entre contagens:', e);
+      return c;
+    }
+  };
+  const contagemFinAnterior = await semLacuna(todasContagens.find(c =>
     c.tipo === 'fin' && c.data < dataInicio
-  );
+  ));
   // Contagem de SORVETES do dia operacional anterior (pro D-1 dos sorvetes)
-  const contagemSorvAnteriorOp = todasContagens
+  const contagemSorvAnteriorOp = await semLacuna(todasContagens
     .filter(c => c.tipo === 'sorv' && c.data < dataInicio)
-    .sort((a, b) => b.data.localeCompare(a.data))[0] || null;
+    .sort((a, b) => b.data.localeCompare(a.data))[0] || null);
 
   // 3) Busca vendas no período
   const vendas = await lerComCache(`vendas|${dataInicio}|${dataFim}`, () => listarVendas({
