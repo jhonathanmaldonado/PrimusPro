@@ -2958,6 +2958,14 @@ async function salvarEdicaoItem() {
       ordem
     });
     showToast(`✓ "${nome}" atualizado`, 'success');
+    // v13: recalcula o preço do insumo na hora (último preço pago ÷ fator),
+    // sem esperar a próxima compra finalizada.
+    try {
+      await recalcularInsumoDoItem(itemEditandoId, insumoId, fatorConversao);
+    } catch (e) {
+      console.error('Erro ao recalcular insumo do item:', e);
+      showToast('⚠ Item salvo, mas não consegui recalcular o preço do insumo', 'error');
+    }
     fecharModalEditar();
   } catch (e) {
     err.textContent = 'Erro ao salvar: ' + e.message;
@@ -2966,6 +2974,49 @@ async function salvarEdicaoItem() {
     btn.disabled = false;
     btn.textContent = '💾 Salvar alterações';
   }
+}
+
+// ============================================================================
+// v13: RECÁLCULO DO INSUMO AO SALVAR O ITEM
+// Preço do insumo = último preço pago no item ÷ fator de conversão
+// (mesma regra da compra finalizada, em db.js). Não sobrescreve preço manual
+// cadastrado DEPOIS da última compra do item.
+// ============================================================================
+
+async function recalcularInsumoDoItem(itemId, insumoId, fator) {
+  if (!itemId || !insumoId) return;
+  const item = itens.find(i => i.id === itemId);
+  const insumo = insumos.find(i => i.id === insumoId);
+  if (!item || !insumo) return;
+
+  const ultimoPreco = parseFloat(item.ultimoPreco) || 0;
+  const f = parseFloat(fator) || 1;
+  if (ultimoPreco <= 0 || f <= 0) return;  // nunca comprado: nada a recalcular
+
+  const novoPreco = ultimoPreco / f;
+  const precoAtual = parseFloat(insumo.precoPorUnidade) || 0;
+  if (Math.abs(novoPreco - precoAtual) < 0.005) return;  // já está certo
+
+  // Data da última compra do item (último registro do histórico)
+  const hist = item.historicoPrecos || [];
+  const ultimoHist = hist.length ? hist[hist.length - 1] : null;
+  const dataCompra = ultimoHist && ultimoHist.data ? new Date(ultimoHist.data) : null;
+
+  // Preço manual mais recente que a última compra → respeita o manual
+  if (insumo.origemPreco === 'manual' && insumo.dataUltimaCompra && dataCompra) {
+    const dIns = insumo.dataUltimaCompra.toDate ? insumo.dataUltimaCompra.toDate() : new Date(insumo.dataUltimaCompra);
+    if (dIns > dataCompra) {
+      showToast(`ℹ "${insumo.nome}" mantido em ${fmtMoeda(precoAtual)} (preço manual mais recente que a última compra)`, 'info');
+      return;
+    }
+  }
+
+  await atualizarInsumo(insumoId, {
+    precoPorUnidade: novoPreco,
+    origemPreco: 'compra',
+    dataUltimaCompra: dataCompra && !isNaN(dataCompra) ? dataCompra : new Date()
+  });
+  showToast(`🔁 Insumo "${insumo.nome}": ${fmtMoeda(precoAtual)} → ${fmtMoeda(novoPreco)} por ${(insumo.unidade || 'KG').toLowerCase()}`, 'success');
 }
 
 // ============================================================================
