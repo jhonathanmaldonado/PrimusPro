@@ -4941,9 +4941,15 @@ function calcularAnalises() {
   const receitaTotal = pratos.reduce((s, p) => s + p.receita, 0);
   const cmvAlvoGlobal = configPrecificacao.cmvAlvo || 0.30;
 
+  // v15: pratos sem custo (ficha sem ingredientes ou sem preço) dariam CMV 0%
+  // e margem 100% falsos → ficam fora de âncora, margens, promoção e BCG.
+  const pratosComCusto = pratos.filter(p => p.custoPorPorcao > 0);
+  const pratosSemCusto = pratos.filter(p => !(p.custoPorPorcao > 0));
+  const baseMargem = pratosComCusto.length ? pratosComCusto : pratos;
+
   // 🏆 Produto âncora: maior valor de "contribuição absoluta para margem"
   // = receita × (1 - cmv) = margem em valor absoluto
-  const pratosOrdenadosPorContribuicao = [...pratos].sort((a, b) => b.margem - a.margem);
+  const pratosOrdenadosPorContribuicao = [...baseMargem].sort((a, b) => b.margem - a.margem);
   const ancora = pratosOrdenadosPorContribuicao[0];
   const ancoraPctReceita = receitaTotal > 0 ? (ancora.receita / receitaTotal) * 100 : 0;
 
@@ -4952,16 +4958,16 @@ function calcularAnalises() {
 
   // 💎 Top 5 maiores margens (menor CMV)
   // Filtra apenas pratos com volume mínimo (>= 3 vendas) pra não enviesar
-  const topMargens = pratos
+  const topMargens = pratosComCusto
     .filter(p => p.quantidade >= 3)
     .sort((a, b) => a.cmv - b.cmv)
     .slice(0, 5);
 
   // 💡 Sugestões pra promoção: CMV bom + vendas abaixo da mediana
   // Calcula mediana das quantidades
-  const qtds = pratos.map(p => p.quantidade).sort((a, b) => a - b);
+  const qtds = pratosComCusto.map(p => p.quantidade).sort((a, b) => a - b);
   const mediana = qtds.length > 0 ? qtds[Math.floor(qtds.length / 2)] : 0;
-  const promocao = pratos
+  const promocao = pratosComCusto
     .filter(p => {
       const ratio = p.cmv / cmvAlvoGlobal;
       return ratio < 0.80 && p.quantidade < mediana && p.quantidade >= 2;
@@ -5000,20 +5006,23 @@ function calcularAnalises() {
     demandaPorDia[diaSemana] += v.total || 0;
   }
 
-  // 📊 MATRIZ BCG (engenharia de cardápio): popularidade × margem %
-  // v14: eixo de margem em % da receita (1 − CMV real), não mais R$/un —
-  // R$/un punia petiscos/individuais frente às peixadas inteiras.
-  const pratosBcg = pratos.map(p => ({
+  // 📊 MATRIZ BCG (engenharia de cardápio): popularidade × margem
+  // v15: margem alta = CMV real do período DENTRO do alvo (cmvAlvoCustom da
+  // ficha ou o alvo global). Só entram pratos com custo calculado.
+  const pratosBcg = pratosComCusto.map(p => ({
     ...p,
     margemUnit: p.quantidade > 0 ? (p.receita - p.custo) / p.quantidade : 0,
-    margemPct: p.receita > 0 ? (p.receita - p.custo) / p.receita : 0
+    margemPct: p.receita > 0 ? (p.receita - p.custo) / p.receita : 0,
+    cmvAlvo: p.ficha.cmvAlvoCustom ?? cmvAlvoGlobal
   }));
-  const popMedia = pratosBcg.reduce((s, p) => s + p.quantidade, 0) / pratosBcg.length;
-  const margemMedia = pratosBcg.reduce((s, p) => s + p.margemPct, 0) / pratosBcg.length;
-  const bcg = { estrela: [], vaca: [], interrogacao: [], abacaxi: [], popMedia, margemMedia };
+  const popMedia = pratosBcg.length ? pratosBcg.reduce((s, p) => s + p.quantidade, 0) / pratosBcg.length : 0;
+  const bcg = {
+    estrela: [], vaca: [], interrogacao: [], abacaxi: [], popMedia, cmvAlvoGlobal,
+    semCusto: [...pratosSemCusto].sort((x, y) => y.quantidade - x.quantidade)
+  };
   for (const p of pratosBcg) {
     const popAlta = p.quantidade >= popMedia;
-    const margemAlta = p.margemPct >= margemMedia;
+    const margemAlta = p.receita > 0 && p.cmv <= p.cmvAlvo;
     if (popAlta && margemAlta) bcg.estrela.push(p);
     else if (popAlta && !margemAlta) bcg.vaca.push(p);
     else if (!popAlta && margemAlta) bcg.interrogacao.push(p);
@@ -5115,7 +5124,12 @@ function renderAnalises() {
 
     html += `<div class="analise-section">`;
     html += `<div class="analise-section-titulo">📊 Matriz BCG do cardápio <span class="analise-section-subtitulo">(popularidade × margem · ${periodoTxt})</span></div>`;
-    html += `<div style="font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.5">Cada prato vinculado cai num quadrante conforme vende <b>mais ou menos que a média</b> (${Math.round(bcg.popMedia)} un no período) e tem margem % <b>acima ou abaixo da média</b> (${(bcg.margemMedia * 100).toFixed(1)}% da receita).</div>`;
+    html += `<div style="font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.5">Cada prato vinculado cai num quadrante conforme vende <b>mais ou menos que a média</b> (${Math.round(bcg.popMedia)} un no período) e tem margem <b>dentro ou fora do CMV alvo</b> (${(bcg.cmvAlvoGlobal * 100).toFixed(0)}%, ou o alvo próprio da ficha): CMV real até o alvo = margem alta.</div>`;
+    if (bcg.semCusto.length) {
+      const nomesSemCusto = bcg.semCusto.slice(0, 8).map(p => escHtml(p.nome)).join(', ');
+      const maisSemCusto = bcg.semCusto.length > 8 ? ` e +${bcg.semCusto.length - 8}` : '';
+      html += `<div style="font-size:11px;color:#854F0B;background:#fff7e6;border:1px solid #f0cf7a;border-radius:8px;padding:7px 10px;margin-bottom:10px;line-height:1.45">⚠ <b>${bcg.semCusto.length} prato(s) fora da matriz</b> por não terem custo na ficha (sem ingredientes ou sem preço): ${nomesSemCusto}${maisSemCusto}.</div>`;
+    }
     html += `<div style="display:flex;gap:7px;align-items:stretch">`;
     html += `<div style="display:flex;align-items:center;justify-content:center;writing-mode:vertical-rl;transform:rotate(180deg);font-size:9.5px;font-weight:700;color:var(--muted);letter-spacing:1.5px">↑ MAIOR MARGEM</div>`;
     html += `<div style="flex:1;min-width:0">`;
@@ -5127,7 +5141,7 @@ function renderAnalises() {
     html += `</div>`;
     html += `<div style="text-align:center;font-size:9.5px;font-weight:700;color:var(--muted);letter-spacing:1.5px;margin-top:5px">MAIOR POPULARIDADE →</div>`;
     html += `</div></div>`;
-    html += `<div style="font-size:10.5px;color:var(--muted);margin-top:8px;font-style:italic">💡 Margem % = (receita − custo) ÷ receita, com o preço real de venda do período (não o de tabela). O R$/un aparece só como referência — o valor absoluto está no Produto Âncora e no Top 5.</div>`;
+    html += `<div style="font-size:10.5px;color:var(--muted);margin-top:8px;font-style:italic">💡 Margem % = (receita − custo) ÷ receita = 1 − CMV real, com o preço real de venda do período (não o de tabela). O R$/un aparece só como referência.</div>`;
     html += `</div>`;
   }
 
