@@ -1043,6 +1043,168 @@ function switchSubTabCardapio(sub) {
 // FICHAS TÉCNICAS - render + modal completo (Sub-fase 2A)
 // ============================================================================
 
+// ============================================================================
+// v18: 🩺 AUDITORIA DE FICHAS — varre todas as fichas e aponta discrepâncias
+// Regras (pura, sem Firestore): ver auditarFichas(). Relatório abre em janela
+// própria (imprimível), no mesmo padrão dos outros relatórios.
+// ============================================================================
+
+function _audFmtQtd(valorBase, unidade) {
+  const n = Number(valorBase) || 0;
+  if (unidade === 'KG') return n < 1 ? `${(n * 1000).toFixed(0)} g` : `${n.toFixed(2)} kg`;
+  if (unidade === 'LITRO') return n < 1 ? `${(n * 1000).toFixed(0)} ml` : `${n.toFixed(2)} L`;
+  if (unidade === 'PORCOES') return `${n.toFixed(2)} porç.`;
+  return `${n % 1 === 0 ? n : n.toFixed(2)} un`;
+}
+
+function auditarFichas(listaFichas, listaInsumos) {
+  const achados = [];  // { nivel: 'erro'|'atencao'|'info', fichaId, fichaNome, msg }
+  const add = (nivel, ficha, msg) => achados.push({ nivel, fichaId: ficha ? ficha.id : null, fichaNome: ficha ? ficha.nome : '(insumo)', msg });
+
+  // Pré-preparos usados por alguém
+  const ppUsados = new Set();
+  for (const f of listaFichas) for (const ing of (f.ingredientes || [])) if (ing.tipo === 'ficha' && ing.fichaId) ppUsados.add(ing.fichaId);
+
+  for (const f of listaFichas) {
+    const ings = f.ingredientes || [];
+    const ehPP = !!f.ehPrePreparo;
+    const rend = parseFloat(f.rendimento) || 0;
+    const uRend = f.unidadeRendimento || 'KG';
+    const nPorcoes = calcularNumeroPorcoes(f);
+
+    if (!ings.length) { add('erro', f, 'Sem ingredientes — custo e CMV ficam zerados.'); }
+    if (rend <= 0) add('erro', f, 'Rendimento vazio ou zero.');
+
+    if (!ehPP) {
+      const tp = parseFloat(f.tamanhoPorcao) || 0;
+      if (uRend !== 'PORCOES' && tp > 0 && rend > 0 && tp > rend) add('erro', f, `Porção (${_audFmtQtd(tp, uRend)}) maior que o rendimento da receita (${_audFmtQtd(rend, uRend)}).`);
+      if (!(parseFloat(f.precoVenda) > 0)) add('atencao', f, 'Prato sem preço de cardápio — CMV não é calculado.');
+      if (f.pessoasServidas == null || f.pessoasServidas === '') add('info', f, 'Campo "Serve quantas pessoas?" vazio (estimativa de clientes ignora este prato).');
+    } else if (!ppUsados.has(f.id)) {
+      add('info', f, 'Pré-preparo não é usado em nenhuma outra ficha.');
+    }
+
+    const vistos = {};
+    let somaMassa = 0, temMassa = false;
+    for (const ing of ings) {
+      const tipo = ing.tipo || 'insumo';
+      const qtd = parseFloat(ing.pesoLiquido) || 0;
+      let nome = '?', unid = 'KG';
+      if (tipo === 'ficha') {
+        const sub = listaFichas.find(x => x.id === ing.fichaId);
+        if (!sub) { add('erro', f, 'Ingrediente aponta para um pré-preparo que não existe mais.'); continue; }
+        nome = sub.nome; unid = sub.unidadeRendimento || 'KG';
+        if (!(calcularCustoPorUnidadeFicha(sub, listaFichas, listaInsumos) > 0)) add('atencao', f, `Pré-preparo "${nome}" está sem custo — custo desta ficha subestimado.`);
+      } else {
+        const ins = listaInsumos.find(x => x.id === ing.insumoId);
+        if (!ins) { add('erro', f, 'Ingrediente sem insumo selecionado ou insumo apagado.'); continue; }
+        nome = ins.nome; unid = ins.unidade || 'KG';
+        if (!(parseFloat(ins.precoPorUnidade) > 0)) add('atencao', f, `"${nome}" sem preço — custo subestimado.`);
+        const fc = parseFloat(ins.fatorCorrecao) || 1;
+        if (fc < 0.2 || fc > 1.2) add('atencao', f, `"${nome}" com FC ${fc.toFixed(2)} (fora do normal 0,20–1,20).`);
+      }
+      const chave = tipo + ':' + (ing.insumoId || ing.fichaId);
+      if (vistos[chave]) add('atencao', f, `"${nome}" aparece duas vezes na receita.`);
+      vistos[chave] = true;
+
+      if (qtd <= 0) { add('erro', f, `"${nome}" com quantidade zero.`); continue; }
+
+      // Quantidade por porção (prato) ou por unidade de rendimento (pré-preparo)
+      const base = ehPP ? rend : nPorcoes;
+      if (base > 0) {
+        const q = qtd / base;
+        const ref = ehPP ? `por ${uRend === 'LITRO' ? 'litro' : uRend === 'UND' ? 'unidade' : uRend === 'PORCOES' ? 'porção' : 'kg'} produzido` : 'por porção';
+        if (unid === 'UND' && q > 5) add('erro', f, `"${nome}": ${_audFmtQtd(q, unid)} ${ref} — parece valor em g/ml digitado como unidade.`);
+        else if ((unid === 'KG' || unid === 'LITRO') && q > 3) add('erro', f, `"${nome}": ${_audFmtQtd(q, unid)} ${ref} — quantidade muito alta.`);
+        else if (unid === 'PORCOES' && q > 5) add('atencao', f, `"${nome}": ${_audFmtQtd(q, unid)} ${ref} — conferir.`);
+      }
+      if (unid === 'KG' || unid === 'LITRO') { somaMassa += qtd; temMassa = true; }
+    }
+
+    // Balanço de massa: rendimento × soma dos ingredientes em kg/L
+    if (temMassa && rend > 0 && (uRend === 'KG' || uRend === 'LITRO') && somaMassa > 0) {
+      const r = rend / somaMassa;
+      if (r > 3) add('atencao', f, `Rende ${_audFmtQtd(rend, uRend)} com só ${_audFmtQtd(somaMassa, 'KG')} de ingredientes (${r.toFixed(1)}×) — rendimento alto demais ou ingrediente faltando.`);
+      else if (r < 0.3) add('atencao', f, `Rende só ${_audFmtQtd(rend, uRend)} com ${_audFmtQtd(somaMassa, 'KG')} de ingredientes (${(r * 100).toFixed(0)}%) — rendimento baixo demais ou quantidade exagerada.`);
+    }
+
+    // CMV fora da curva
+    if (!ehPP && ings.length) {
+      const cmv = calcularCMV(f, listaInsumos, listaFichas);
+      if (cmv != null && cmv > 0) {
+        if (cmv > 0.6) add('erro', f, `CMV de ${(cmv * 100).toFixed(1)}% — custo quase igual ou maior que o preço.`);
+        else if (cmv < 0.08) add('atencao', f, `CMV de só ${(cmv * 100).toFixed(1)}% — bom demais pra ser verdade? Conferir quantidades/preços.`);
+      }
+    }
+  }
+
+  // Insumos usados com preço fora da curva
+  const usados = new Set();
+  for (const f of listaFichas) for (const ing of (f.ingredientes || [])) if ((ing.tipo || 'insumo') === 'insumo' && ing.insumoId) usados.add(ing.insumoId);
+  for (const ins of listaInsumos) {
+    if (!usados.has(ins.id)) continue;
+    const p = parseFloat(ins.precoPorUnidade) || 0;
+    const u = ins.unidade || 'KG';
+    if ((u === 'KG' || u === 'LITRO') && p > 200) add('atencao', null, `Insumo "${ins.nome}": ${fmtMoeda(p)}/${u.toLowerCase()} — conferir fator de conversão do item.`);
+    if (u === 'UND' && p > 150) add('atencao', null, `Insumo "${ins.nome}": ${fmtMoeda(p)}/un — conferir fator de conversão do item.`);
+  }
+  return achados;
+}
+
+function abrirRelatorioAuditoriaFichas() {
+  const achados = auditarFichas(fichas, insumos);
+  const cont = { erro: 0, atencao: 0, info: 0 };
+  for (const a of achados) cont[a.nivel]++;
+  if (!achados.length) { showToast('✅ Nenhuma discrepância encontrada nas fichas', 'success'); return; }
+
+  const w = window.open('', '_blank');
+  if (!w) { showToast('⚠ O navegador bloqueou a janela do relatório', 'error'); return; }
+
+  const rotulo = { erro: '🔴 Erros', atencao: '🟡 Atenção', info: '⚪ Informativo' };
+  const desc = { erro: 'Quase certo que está errado — corrigir.', atencao: 'Pode estar certo, mas vale conferir.', info: 'Cadastro incompleto, sem impacto no custo.' };
+  let corpo = '';
+  for (const nivel of ['erro', 'atencao', 'info']) {
+    const doNivel = achados.filter(a => a.nivel === nivel);
+    if (!doNivel.length) continue;
+    const grupos = {};
+    for (const a of doNivel) (grupos[a.fichaNome] = grupos[a.fichaNome] || []).push(a.msg);
+    corpo += `<h2 class="${nivel}">${rotulo[nivel]} (${doNivel.length}) <span>${desc[nivel]}</span></h2>`;
+    for (const nome of Object.keys(grupos).sort((x, y) => x.localeCompare(y, 'pt-BR'))) {
+      corpo += `<div class="ficha"><b>${escHtml(nome)}</b><ul>${grupos[nome].map(m => `<li>${escHtml(m)}</li>`).join('')}</ul></div>`;
+    }
+  }
+  const hoje = new Date().toLocaleDateString('pt-BR');
+  w.document.write(`<html><head><title>Auditoria de Fichas — Peixaria Primus</title><meta charset="utf-8">
+    <style>
+      @page { margin: 1cm; size: A4; }
+      body { font-family: Arial, sans-serif; font-size: 12px; color: #222; max-width: 900px; margin: 0 auto; padding: 12px; }
+      h1 { color: #7A1F38; font-size: 18px; margin-bottom: 2px; border-bottom: 2px solid #E9A93A; padding-bottom: 4px; }
+      .sub { font-size: 10px; color: #888; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px; }
+      .kpis { display: flex; gap: 10px; margin-bottom: 10px; }
+      .kpi { flex: 1; border: 1px solid #e5e2da; border-radius: 8px; padding: 8px 10px; }
+      .kpi .v { font-size: 20px; font-weight: 700; }
+      h2 { font-size: 14px; margin: 18px 0 6px; padding: 6px 8px; border-radius: 6px; }
+      h2 span { font-weight: 400; font-size: 11px; color: #555; margin-left: 6px; }
+      h2.erro { background: #fdecec; color: #991b1b; } h2.atencao { background: #fff7e6; color: #854F0B; } h2.info { background: #f1efe8; color: #555; }
+      .ficha { padding: 5px 8px; border-bottom: 1px solid #eee; page-break-inside: avoid; }
+      .ficha ul { margin: 3px 0 0 18px; padding: 0; } .ficha li { margin: 1px 0; }
+      .btn { background: #7A1F38; color: #fff; border: 0; border-radius: 6px; padding: 7px 14px; cursor: pointer; float: right; }
+      @media print { .btn { display: none; } }
+    </style></head><body>
+    <button class="btn" onclick="window.print()">🖨️ Imprimir</button>
+    <h1>🩺 Auditoria de Fichas Técnicas</h1>
+    <div class="sub">Peixaria Primus · ${hoje} · ${fichas.length} fichas · ${insumos.length} insumos</div>
+    <div class="kpis">
+      <div class="kpi"><div>🔴 Erros</div><div class="v" style="color:#991b1b">${cont.erro}</div></div>
+      <div class="kpi"><div>🟡 Atenção</div><div class="v" style="color:#854F0B">${cont.atencao}</div></div>
+      <div class="kpi"><div>⚪ Info</div><div class="v" style="color:#555">${cont.info}</div></div>
+    </div>
+    ${corpo}
+    <p style="font-size:10px;color:#888;margin-top:16px;font-style:italic">Regras: quantidade por porção (UND &gt; 5, kg/L &gt; 3), balanço de massa (rendimento entre 0,3× e 3× os ingredientes), CMV fora de 8–60%, FC fora de 0,20–1,20, preço de insumo &gt; R$200/kg·L ou &gt; R$150/un, ingredientes sem insumo/preço/quantidade, duplicados, porção maior que o rendimento.</p>
+    </body></html>`);
+  w.document.close();
+}
+
 async function tratarPreencherPessoasFichas() {
   let pessoas = {};
   try {
@@ -7270,6 +7432,8 @@ function setupEventos() {
   $('btn-nova-ficha').addEventListener('click', () => abrirModalFicha());
   const btnPreencherPessoas = $('btn-preencher-pessoas');
   if (btnPreencherPessoas) btnPreencherPessoas.addEventListener('click', tratarPreencherPessoasFichas);
+  const btnAuditarFichas = $('btn-auditar-fichas');
+  if (btnAuditarFichas) btnAuditarFichas.addEventListener('click', abrirRelatorioAuditoriaFichas);
   $('filtro-fichas').addEventListener('change', e => {
     filtroFichas = e.target.value;
     renderFichas();
