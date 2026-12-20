@@ -149,6 +149,7 @@ let comprasBaseMes = null;            // 'YYYY-MM' quando tipo === 'mes-especifi
 let comprasHorizonte = 7;             // dias (3 | 7 | 14 | 30)
 let comprasMargem = 10;               // % (margem de segurança)
 let comprasSelecionados = {};         // { insumoId: true } - quais insumos estão marcados
+let comprasRastreioAberto = null;     // v17: insumoId com o painel "🔍 de onde vem" aberto
 
 // Limpeza - Painel (Fase 1: leitura pura, sem coleção nova)
 let limpezaCategoriaId = null;          // categoria do catálogo tratada como "limpeza"
@@ -5544,6 +5545,78 @@ function calcularSugestaoCompras() {
 }
 
 // Helper: formata quantidade do insumo de acordo com a unidade
+// v17: RASTREIO — quais pratos vendidos geram o consumo de um insumo.
+// Reaproveita calcularConsumoInsumos (db.js) rodando por prato, então o número
+// bate exatamente com a sugestão (FC, pré-preparos encadeados, rendimento).
+function caminhosAteInsumo(ficha, insumoId, visitadas = new Set()) {
+  if (!ficha || visitadas.has(ficha.id)) return [];
+  visitadas.add(ficha.id);
+  const caminhos = [];
+  for (const ing of (ficha.ingredientes || [])) {
+    if ((ing.tipo || 'insumo') === 'ficha') {
+      const sub = fichas.find(f => f.id === ing.fichaId);
+      for (const c of caminhosAteInsumo(sub, insumoId, new Set(visitadas))) {
+        caminhos.push([sub.nome, ...c]);
+      }
+    } else if (ing.insumoId === insumoId) {
+      caminhos.push([]);  // direto nesta ficha
+    }
+  }
+  return caminhos;
+}
+
+function rastrearConsumoInsumo(insumoId) {
+  const porFicha = {};
+  for (const v of filtrarVendasCompras()) {
+    if (!porFicha[v.fichaId]) porFicha[v.fichaId] = [];
+    porFicha[v.fichaId].push(v);
+  }
+  const linhas = [];
+  for (const fichaId of Object.keys(porFicha)) {
+    const ficha = fichas.find(f => f.id === fichaId);
+    if (!ficha) continue;
+    const c = calcularConsumoInsumos(porFicha[fichaId], fichas, insumos).find(x => x.insumoId === insumoId);
+    if (!c || !(c.consumoBruto > 0)) continue;
+    const qtdVendida = porFicha[fichaId].reduce((s, v) => s + (v.quantidade || 0), 0);
+    const vias = caminhosAteInsumo(ficha, insumoId).map(cam => cam.length ? 'via ' + cam.join(' → ') : 'direto');
+    linhas.push({
+      ficha, qtdVendida,
+      consumo: c.consumoBruto,
+      porUnidade: qtdVendida > 0 ? c.consumoBruto / qtdVendida : 0,
+      vias: [...new Set(vias)]
+    });
+  }
+  const total = linhas.reduce((s, l) => s + l.consumo, 0);
+  linhas.sort((a, b) => b.consumo - a.consumo);
+  return { total, linhas: linhas.map(l => ({ ...l, pct: total > 0 ? l.consumo / total : 0 })) };
+}
+
+function renderRastreioInsumo(s) {
+  const r = rastrearConsumoInsumo(s.insumoId);
+  const u = s.insumo.unidade || 'KG';
+  const fmt = n => (Math.abs(n) >= 100 ? n.toFixed(0) : Math.abs(n) >= 1 ? n.toFixed(2) : n.toFixed(3));
+  let h = `<div class="compra-rastreio" style="margin:-4px 0 8px 34px;padding:10px 12px;background:#fff;border:1px dashed var(--gold);border-radius:8px;font-size:11.5px">`;
+  h += `<div style="font-weight:700;color:var(--wine);margin-bottom:6px">🔍 De onde vem o consumo de ${escHtml(s.insumo.nome)} <span style="font-weight:400;color:var(--muted)">(${fmt(r.total)} ${u} no período base)</span></div>`;
+  if (!r.linhas.length) {
+    h += `<div style="color:var(--muted)">Nenhum prato vendido usa este insumo no período.</div></div>`;
+    return h;
+  }
+  h += `<table class="cmv-tabela" style="font-size:11.5px"><thead><tr><th>Prato vendido</th><th class="num">Vendido</th><th class="num">${u} por unidade vendida</th><th class="num">Consumo</th><th class="num">%</th></tr></thead><tbody>`;
+  for (const l of r.linhas) {
+    h += `<tr>`;
+    h += `<td><strong>${escHtml(l.ficha.nome)}</strong><div style="font-size:10px;color:var(--muted)">${l.vias.map(escHtml).join(' · ')}</div></td>`;
+    h += `<td class="num">${Math.round(l.qtdVendida)}</td>`;
+    h += `<td class="num">${fmt(l.porUnidade)} ${u}</td>`;
+    h += `<td class="num">${fmt(l.consumo)} ${u}</td>`;
+    h += `<td class="num"><strong>${(l.pct * 100).toFixed(0)}%</strong></td>`;
+    h += `</tr>`;
+  }
+  h += `</tbody></table>`;
+  h += `<div style="font-size:10.5px;color:var(--muted);margin-top:6px;font-style:italic">💡 Olhe a coluna "por unidade vendida": um valor absurdo (ex.: várias ${u} num prato só) aponta a ficha — ou o pré-preparo indicado em "via" — com quantidade, unidade ou rendimento errado.</div>`;
+  h += `</div>`;
+  return h;
+}
+
 function fmtQtdInsumo(qtd, unidade) {
   const u = unidade || 'KG';
   if (u === 'UND') {
@@ -5633,7 +5706,9 @@ function renderCompras() {
     html += `</div>`;
     html += `<div class="compra-quantidade">${fmtQtdInsumo(s.sugestao, s.insumo.unidade)}</div>`;
     html += `<div class="compra-valor">${fmtMoeda(s.custoProjetado)}</div>`;
+    html += `<button class="icon-btn" data-action="rastrear-insumo" data-insumo="${s.insumoId}" title="De onde vem este consumo?" style="margin-left:6px">${comprasRastreioAberto === s.insumoId ? '✖' : '🔍'}</button>`;
     html += `</div>`;
+    if (comprasRastreioAberto === s.insumoId) html += renderRastreioInsumo(s);
   }
   $('compras-lista').innerHTML = html;
 
@@ -6974,6 +7049,15 @@ function setupEventos() {
   });
   $('compras-margem').addEventListener('change', e => {
     comprasMargem = parseFloat(e.target.value) || 0;
+    renderCompras();
+  });
+
+  // v17: 🔍 de onde vem o consumo
+  $('compras-lista').addEventListener('click', e => {
+    const btn = e.target.closest('[data-action="rastrear-insumo"]');
+    if (!btn) return;
+    const id = btn.dataset.insumo;
+    comprasRastreioAberto = comprasRastreioAberto === id ? null : id;
     renderCompras();
   });
 
