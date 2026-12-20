@@ -1089,8 +1089,10 @@ export function calcularConsumoInsumos(vendasVinculadas, fichas, insumos) {
         const insumo = insumos.find(i => i.id === ing.insumoId);
         if (!insumo) continue;
 
+        // v19: FC = líquido ÷ bruto → bruto = líquido ÷ FC (mesma regra do custo
+        // em calcularCustoIngrediente). Antes multiplicava e subestimava a compra.
         const fc = parseFloat(insumo.fatorCorrecao) || 1;
-        const consumoBrutoTotal = consumoLiquidoTotal * fc;
+        const consumoBrutoTotal = fc > 0 ? consumoLiquidoTotal / fc : consumoLiquidoTotal;
 
         if (!mapa[insumo.id]) {
           mapa[insumo.id] = {
