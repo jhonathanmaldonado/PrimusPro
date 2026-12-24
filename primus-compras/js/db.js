@@ -376,6 +376,19 @@ export async function atualizarQtdListaAtual(itemId, qtd) {
   });
 }
 
+// v20: marca e tamanho comprados de fato (e, opcionalmente, nova qtd equivalente)
+export async function atualizarRotuloListaAtual(itemId, { marca, tamanhoValor, tamanhoUnidade, qtd }) {
+  const ref = doc(LISTA_ATUAL(), itemId);
+  const dados = {
+    marca: (marca || '').trim() || null,
+    tamanhoValor: parseFloat(tamanhoValor) > 0 ? parseFloat(tamanhoValor) : null,
+    tamanhoUnidade: parseFloat(tamanhoValor) > 0 ? (tamanhoUnidade || null) : null,
+    ...auditFields()
+  };
+  if (qtd != null) dados.qtd = parseFloat(qtd) || 0;
+  await updateDoc(ref, dados);
+}
+
 export async function atualizarCompradoListaAtual(itemId, comprado) {
   const ref = doc(LISTA_ATUAL(), itemId);
   await updateDoc(ref, {
@@ -445,11 +458,19 @@ export async function finalizarCompra(itensEnriquecidos, total) {
     const historicoPrecos = data.historicoPrecos || [];
 
     if (it.preco > 0) {
-      historicoPrecos.push({
+      const regPreco = {
         preco: it.preco,
         qtd: it.qtd,
         data: new Date().toISOString()
-      });
+      };
+      // v20: marca/tamanho reais da compra (quando informados)
+      if (it.marca) regPreco.marca = it.marca;
+      if (it.tamanhoValor > 0) {
+        regPreco.tamanhoValor = it.tamanhoValor;
+        regPreco.tamanhoUnidade = it.tamanhoUnidade || null;
+      }
+      if (it.tamanhoBase > 0) regPreco.tamanhoBase = it.tamanhoBase;
+      historicoPrecos.push(regPreco);
       while (historicoPrecos.length > 20) historicoPrecos.shift();
 
       batch.update(refItem, {
@@ -463,7 +484,9 @@ export async function finalizarCompra(itensEnriquecidos, total) {
       if (data.insumoId) {
         // Aplica fator de conversão: preço pago dividido pelo fator
         // Ex: comprou saco 20kg por R$ 90 → preço por kg = R$ 90 / 20 = R$ 4,50
-        const fator = parseFloat(data.fatorConversao) || 1;
+        // v20: se a compra registrou o tamanho real (já na unidade do insumo),
+        // ele vale mais que o fator padrão do item (ex.: 300 g em vez de 400 g)
+        const fator = it.tamanhoBase > 0 ? it.tamanhoBase : (parseFloat(data.fatorConversao) || 1);
         const precoConvertido = it.preco / fator;
         insumosParaAtualizar.push({
           insumoId: data.insumoId,

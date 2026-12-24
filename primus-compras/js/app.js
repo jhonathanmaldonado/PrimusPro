@@ -46,6 +46,7 @@ import {
   salvarListaParaAtual,
   atualizarPrecoListaAtual,
   atualizarCompradoListaAtual,
+  atualizarRotuloListaAtual,
   atualizarQtdListaAtual,
   removerItemListaAtual,
   cancelarListaAtual,
@@ -107,6 +108,7 @@ let vendas = [];
 let vendasDias = [];
 let listaEmCriacaoMap = {};
 let listaAtualMap = {};
+let rotuloAbertoItemId = null;   // v20: linha da Lista Atual com o painel 🏷️ aberto
 let historico = [];
 
 let userCtx = null;
@@ -248,6 +250,87 @@ function displayValidoPara(unidadeBase, display) {
 }
 
 // display -> base (ex: 170 'g' -> 0.17)
+// ============================================================================
+// v20: TAMANHO DE EMBALAGEM + MARCAS
+// Tamanho = { valor, unidade } com unidade ∈ g | kg | ml | L | un.
+// "Base" = o tamanho na unidade do insumo (KG / LITRO / UND), que é o mesmo
+// significado do fator de conversão do item (1 item = X do insumo).
+// ============================================================================
+
+function parseTamanho(txt) {
+  if (txt == null) return null;
+  const s = String(txt).trim().toLowerCase().replace(',', '.');
+  if (!s) return null;
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*(g|gr|grama|gramas|kg|quilo|quilos|ml|l|lt|litro|litros|un|und|unid|unidade|unidades)?$/);
+  if (!m) return null;
+  const valor = parseFloat(m[1]);
+  if (!(valor > 0)) return null;
+  const u = m[2] || 'un';
+  let unidade = 'un';
+  if (['g', 'gr', 'grama', 'gramas'].includes(u)) unidade = 'g';
+  else if (['kg', 'quilo', 'quilos'].includes(u)) unidade = 'kg';
+  else if (u === 'ml') unidade = 'ml';
+  else if (['l', 'lt', 'litro', 'litros'].includes(u)) unidade = 'L';
+  return { valor, unidade };
+}
+
+// { dim: 'KG'|'LITRO'|'UND', base } — base já convertida (g→kg, ml→L)
+function tamanhoDimensao(valor, unidade) {
+  const v = parseFloat(valor);
+  if (!(v > 0)) return null;
+  switch (unidade) {
+    case 'g': return { dim: 'KG', base: v / 1000 };
+    case 'kg': return { dim: 'KG', base: v };
+    case 'ml': return { dim: 'LITRO', base: v / 1000 };
+    case 'L': return { dim: 'LITRO', base: v };
+    case 'un': return { dim: 'UND', base: v };
+    default: return null;
+  }
+}
+
+// Tamanho na unidade do insumo; null se as dimensões não batem (ex.: g × LITRO)
+function tamanhoParaBaseInsumo(valor, unidade, unidadeInsumo) {
+  const d = tamanhoDimensao(valor, unidade);
+  if (!d) return null;
+  return d.dim === (unidadeInsumo || 'KG') ? d.base : null;
+}
+
+function fmtTamanho(valor, unidade) {
+  const v = parseFloat(valor);
+  if (!(v > 0)) return '';
+  const n = v % 1 === 0 ? String(v) : String(parseFloat(v.toFixed(3))).replace('.', ',');
+  return `${n} ${unidade}`;
+}
+
+function marcasDoItem(item) {
+  return Array.isArray(item?.marcasPreferidas) ? item.marcasPreferidas.filter(Boolean) : [];
+}
+
+// Linha discreta "Lebre · Cisne · 1 kg" (Criar Lista / impressão)
+function legendaMarcasTamanho(item) {
+  const partes = [...marcasDoItem(item)];
+  const tam = fmtTamanho(item?.tamanhoPadraoValor, item?.tamanhoPadraoUnidade);
+  if (tam) partes.push(tam);
+  return partes.join(' · ');
+}
+
+// Quantidade equivalente ao trocar de embalagem (arredonda pra cima)
+// Ex.: 3 × 400 g → embalagem de 300 g = 4
+function qtdEquivalente(qtd, tamAnterior, tamNovo) {
+  const a = tamAnterior && tamanhoDimensao(tamAnterior.valor, tamAnterior.unidade);
+  const b = tamNovo && tamanhoDimensao(tamNovo.valor, tamNovo.unidade);
+  const q = parseFloat(qtd) || 0;
+  if (!a || !b || a.dim !== b.dim || q <= 0) return null;
+  const total = q * a.base;
+  return { qtd: Math.ceil(total / b.base - 1e-9), total, dim: a.dim };
+}
+
+function fmtTotalDim(total, dim) {
+  if (dim === 'KG') return total < 1 ? `${Math.round(total * 1000)} g` : `${parseFloat(total.toFixed(3)).toString().replace('.', ',')} kg`;
+  if (dim === 'LITRO') return total < 1 ? `${Math.round(total * 1000)} ml` : `${parseFloat(total.toFixed(3)).toString().replace('.', ',')} L`;
+  return `${parseFloat(total.toFixed(2))} un`;
+}
+
 function converterParaBase(valorDisplay, unidadeDisplay) {
   const n = parseFloat(valorDisplay);
   if (isNaN(n)) return 0;
@@ -646,8 +729,9 @@ function renderListaCriar() {
       const media = calcularMediaPrecos(item, mediaN);
       const ultimo = item.ultimoPreco;
 
+      const legendaCriar = legendaMarcasTamanho(item);
       html += `<tr data-item-id="${item.id}">`;
-      html += `<td class="col-item">${escHtml(item.nome)}${item.insumoId ? ' <span style="font-size:9px;background:var(--gold);color:var(--wine);padding:1px 4px;border-radius:4px;font-weight:700" title="Vinculado a um insumo">🔗</span>' : ''}</td>`;
+      html += `<td class="col-item">${escHtml(item.nome)}${item.insumoId ? ' <span style="font-size:9px;background:var(--gold);color:var(--wine);padding:1px 4px;border-radius:4px;font-weight:700" title="Vinculado a um insumo">🔗</span>' : ''}${legendaCriar ? `<div style="font-size:10.5px;color:var(--muted);margin-top:1px">${escHtml(legendaCriar)}</div>` : ''}</td>`;
       html += `<td class="col-tipo">${escHtml(item.tipo || '')}</td>`;
       html += `<td class="col-media">${media ? `<span class="has-value">${fmtMoeda(media)}</span>` : `<span class="no-value">—</span>`}</td>`;
       html += `<td class="col-ultimo">${ultimo ? `<span class="has-value">${fmtMoeda(ultimo)}</span>` : `<span class="no-value">—</span>`}</td>`;
@@ -759,9 +843,16 @@ function renderListaAtual() {
       const media = calcularMediaPrecos(item, mediaN);
       const ultimo = item.ultimoPreco;
 
+      // v20: marca/tamanho comprados (ou as preferências do item, em cinza)
+      const tamCompra = fmtTamanho(estado.tamanhoValor, estado.tamanhoUnidade);
+      const rotuloCompra = [estado.marca, tamCompra].filter(Boolean).join(' · ');
+      const rotuloPref = legendaMarcasTamanho(item);
+      const rotuloHtml = rotuloCompra
+        ? `<span style="color:#166534;font-weight:600">🏷️ ${escHtml(rotuloCompra)}</span>`
+        : `<span style="color:var(--muted)">🏷️ ${rotuloPref ? escHtml(rotuloPref) : 'marca / tamanho'}</span>`;
       html += `<tr class="item-row${doneCls}" data-item-id="${item.id}">`;
       html += `<td class="col-check"><input type="checkbox" class="check" ${comprado ? 'checked' : ''} data-action="toggle-comprado" data-item-id="${item.id}"></td>`;
-      html += `<td class="col-item">${escHtml(item.nome)}${item.insumoId ? ' <span style="font-size:9px;background:var(--gold);color:var(--wine);padding:1px 4px;border-radius:4px;font-weight:700" title="Vinculado a um insumo">🔗</span>' : ''}</td>`;
+      html += `<td class="col-item">${escHtml(item.nome)}${item.insumoId ? ' <span style="font-size:9px;background:var(--gold);color:var(--wine);padding:1px 4px;border-radius:4px;font-weight:700" title="Vinculado a um insumo">🔗</span>' : ''}<div><button type="button" data-action="rotulo-abrir" data-item-id="${item.id}" style="border:0;background:none;padding:2px 0;font-size:10.5px;cursor:pointer;text-align:left;text-decoration:none">${rotuloHtml}</button></div></td>`;
       html += `<td class="col-tipo">${escHtml(item.tipo || '')}</td>`;
       html += `<td class="col-media">${media ? `<span class="has-value">${fmtMoeda(media)}</span>` : `<span class="no-value">—</span>`}</td>`;
       html += `<td class="col-ultimo">${ultimo ? `<span class="has-value">${fmtMoeda(ultimo)}</span>` : `<span class="no-value">—</span>`}</td>`;
@@ -773,6 +864,7 @@ function renderListaAtual() {
       html += `<button class="icon-btn danger" data-action="remover-da-atual" data-item-id="${item.id}" title="Remover desta compra">×</button>`;
       html += `</span></td>`;
       html += `</tr>`;
+      if (rotuloAbertoItemId === item.id) html += renderPainelRotulo(item, estado);
     }
     html += `</tbody></table></div></div>`;
   }
@@ -2891,7 +2983,8 @@ function verCompra(id) {
     for (const i of grupo.itens) {
       const semPreco = !i.preco || i.preco === 0;
       html += `<div class="hist-item${semPreco ? ' sem-preco' : ''}">`;
-      html += `<span class="hist-item-nome">${escHtml(i.nome)}</span>`;
+      const rotuloHist = [i.marca, fmtTamanho(i.tamanhoValor, i.tamanhoUnidade)].filter(Boolean).join(' · ');
+      html += `<span class="hist-item-nome">${escHtml(i.nome)}${rotuloHist ? `<br><small style="color:var(--muted);font-weight:400">🏷️ ${escHtml(rotuloHist)}</small>` : ''}</span>`;
       html += `<span class="hist-item-qtd">${i.qtd} ${escHtml(i.tipo || '')}</span>`;
       if (i.preco) {
         html += `<span class="hist-item-preco">× ${fmtMoeda(i.preco)}</span>`;
@@ -2964,6 +3057,11 @@ function abrirModalEditar(itemId) {
   // Fator de conversão (carrega do item ou usa 1)
   $('edit-fator-conversao').value = item.fatorConversao ?? 1;
   atualizarVisibilidadeCampoFator();
+
+  // v20: marcas preferidas + tamanho padrão
+  $('edit-marcas').value = marcasDoItem(item).join(', ');
+  $('edit-tamanho').value = fmtTamanho(item.tamanhoPadraoValor, item.tamanhoPadraoUnidade);
+  atualizarHintTamanho();
 
   $('edit-error').classList.remove('show');
   $('edit-error').textContent = '';
@@ -3092,6 +3190,21 @@ async function salvarEdicaoItem() {
     err.classList.add('show');
     return;
   }
+  // v20: marcas + tamanho padrão
+  const marcasPreferidas = $('edit-marcas').value.split(/[,;\/]/).map(m => m.trim()).filter(Boolean);
+  const tamanhoTxt = $('edit-tamanho').value.trim();
+  const tamanhoPadrao = parseTamanho(tamanhoTxt);
+  if (tamanhoTxt && !tamanhoPadrao) {
+    err.textContent = 'Tamanho inválido. Use por ex.: 1 kg, 400 g, 900 ml, 5 L, 30 un';
+    err.classList.add('show');
+    return;
+  }
+  if (insumoId && tamanhoPadrao) {
+    const insV = insumos.find(i => i.id === insumoId);
+    const baseV = insV ? tamanhoParaBaseInsumo(tamanhoPadrao.valor, tamanhoPadrao.unidade, insV.unidade || 'KG') : null;
+    if (baseV) fatorConversao = baseV;  // o tamanho padrão define o fator
+  }
+
   if (insumoId && (isNaN(fatorConversao) || fatorConversao <= 0)) {
     err.textContent = 'Fator de conversão deve ser maior que zero';
     err.classList.add('show');
@@ -3119,7 +3232,10 @@ async function salvarEdicaoItem() {
       fornecedorPreferido: fornecedor,
       insumoId,
       fatorConversao,
-      ordem
+      ordem,
+      marcasPreferidas,
+      tamanhoPadraoValor: tamanhoPadrao ? tamanhoPadrao.valor : null,
+      tamanhoPadraoUnidade: tamanhoPadrao ? tamanhoPadrao.unidade : null
     });
     showToast(`✓ "${nome}" atualizado`, 'success');
     // v13: recalcula o preço do insumo na hora (último preço pago ÷ fator),
@@ -3154,7 +3270,9 @@ async function recalcularInsumoDoItem(itemId, insumoId, fator) {
   if (!item || !insumo) return;
 
   const ultimoPreco = parseFloat(item.ultimoPreco) || 0;
-  const f = parseFloat(fator) || 1;
+  // v20: se a última compra registrou o tamanho real, ele vale mais que o fator
+  const histUlt = (item.historicoPrecos || []).slice(-1)[0];
+  const f = (histUlt && histUlt.tamanhoBase > 0) ? histUlt.tamanhoBase : (parseFloat(fator) || 1);
   if (ultimoPreco <= 0 || f <= 0) return;  // nunca comprado: nada a recalcular
 
   const novoPreco = ultimoPreco / f;
@@ -3560,6 +3678,137 @@ async function atualizarQtdAtual(itemId, valor) {
   catch (e) { showToast('⚠ Erro: ' + e.message, 'error'); }
 }
 
+// ============================================================================
+// v20: UI — tamanho no cadastro do item + painel 🏷️ na Lista Atual
+// ============================================================================
+
+// Modal do item: mostra o que o tamanho significa e sincroniza o fator
+function atualizarHintTamanho() {
+  const hint = $('edit-tamanho-hint');
+  if (!hint) return;
+  const txt = $('edit-tamanho').value.trim();
+  const padrao = 'O que vocês costumam comprar. Na compra dá pra trocar por outro tamanho.';
+  if (!txt) { hint.innerHTML = padrao; hint.style.color = 'var(--muted)'; return; }
+  const t = parseTamanho(txt);
+  if (!t) {
+    hint.innerHTML = '⚠ Formato não reconhecido. Ex.: <b>1 kg</b>, <b>400 g</b>, <b>900 ml</b>, <b>5 L</b>, <b>30 un</b>';
+    hint.style.color = '#991b1b';
+    return;
+  }
+  const insumoId = $('edit-insumo-select').value;
+  const ins = insumoId ? insumos.find(i => i.id === insumoId) : null;
+  if (!ins) {
+    hint.innerHTML = `📦 ${escHtml(fmtTamanho(t.valor, t.unidade))} por embalagem.`;
+    hint.style.color = 'var(--muted)';
+    return;
+  }
+  const base = tamanhoParaBaseInsumo(t.valor, t.unidade, ins.unidade || 'KG');
+  if (base) {
+    $('edit-fator-conversao').value = parseFloat(base.toFixed(4));
+    hint.innerHTML = `🔁 Fator de conversão = <b>${parseFloat(base.toFixed(4)).toString().replace('.', ',')} ${escHtml(ins.unidade || 'KG')}</b> (calculado pelo tamanho).`;
+    hint.style.color = '#166534';
+  } else {
+    hint.innerHTML = `⚠ Tamanho em <b>${escHtml(t.unidade)}</b>, mas o insumo "${escHtml(ins.nome)}" é em <b>${escHtml(ins.unidade || 'KG')}</b> — o fator não é calculado pelo tamanho (fica o do campo abaixo).`;
+    hint.style.color = '#854F0B';
+  }
+}
+
+function tamanhoAtualDaLinha(item, estado) {
+  if (estado && estado.tamanhoValor > 0) return { valor: estado.tamanhoValor, unidade: estado.tamanhoUnidade };
+  if (item && item.tamanhoPadraoValor > 0) return { valor: item.tamanhoPadraoValor, unidade: item.tamanhoPadraoUnidade };
+  return null;
+}
+
+function renderPainelRotulo(item, estado) {
+  const tamAtual = tamanhoAtualDaLinha(item, estado);
+  const marcas = marcasDoItem(item);
+  if (estado.marca && !marcas.some(m => m.toLowerCase() === estado.marca.toLowerCase())) marcas.push(estado.marca);
+  const qtd = parseFloat(estado.qtd) || 0;
+
+  let h = `<tr class="rotulo-row"><td colspan="9" style="background:var(--gold-soft);padding:10px 12px">`;
+  h += `<div id="rotulo-painel" data-item-id="${item.id}" data-qtd="${qtd}" data-ant-valor="${tamAtual ? tamAtual.valor : ''}" data-ant-unidade="${tamAtual ? escHtml(tamAtual.unidade) : ''}" style="display:flex;flex-direction:column;gap:8px;font-size:12px">`;
+  h += `<div style="font-weight:700;color:var(--wine)">🏷️ O que você está comprando de ${escHtml(item.nome)}?</div>`;
+  // Marca
+  h += `<div><label style="font-size:11px;color:var(--muted);font-weight:600">Marca</label><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:3px">`;
+  for (const m of marcas) {
+    h += `<button type="button" class="vinculo-btn-sm" data-action="rotulo-chip" data-item-id="${item.id}" data-marca="${escHtml(m)}">${escHtml(m)}</button>`;
+  }
+  h += `<input type="text" id="rotulo-marca" value="${escHtml(estado.marca || '')}" placeholder="${marcas.length ? 'ou digite outra' : 'Ex: Piracanjuba'}" style="flex:1;min-width:140px;padding:6px 8px;border:1px solid var(--line);border-radius:6px">`;
+  h += `</div></div>`;
+  // Tamanho
+  h += `<div><label style="font-size:11px;color:var(--muted);font-weight:600">Tamanho da embalagem</label><div style="display:flex;gap:6px;align-items:center;margin-top:3px;flex-wrap:wrap">`;
+  h += `<input type="text" id="rotulo-tamanho" value="${escHtml(tamAtual ? fmtTamanho(tamAtual.valor, tamAtual.unidade) : '')}" placeholder="Ex: 300 g" style="width:140px;padding:6px 8px;border:1px solid var(--line);border-radius:6px">`;
+  if (item.tamanhoPadraoValor > 0) h += `<span style="font-size:10.5px;color:var(--muted)">padrão: ${escHtml(fmtTamanho(item.tamanhoPadraoValor, item.tamanhoPadraoUnidade))}</span>`;
+  h += `</div><div id="rotulo-eq" style="margin-top:5px;font-size:11.5px"></div></div>`;
+  // Ações
+  h += `<div style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap">`;
+  if (estado.marca || estado.tamanhoValor) h += `<button type="button" class="btn btn-ghost btn-sm" data-action="rotulo-limpar" data-item-id="${item.id}">Limpar</button>`;
+  h += `<button type="button" class="btn btn-ghost btn-sm" data-action="rotulo-fechar" data-item-id="${item.id}">Fechar</button>`;
+  h += `<button type="button" class="btn btn-primary btn-sm" data-action="rotulo-salvar" data-item-id="${item.id}">💾 Salvar</button>`;
+  h += `</div></div></td></tr>`;
+  return h;
+}
+
+// Calcula, enquanto digita, a quantidade equivalente e avisos de unidade
+function atualizarEquivalenciaRotulo() {
+  const painel = $('rotulo-painel');
+  const out = $('rotulo-eq');
+  if (!painel || !out) return null;
+  const item = itens.find(i => i.id === painel.dataset.itemId);
+  const txt = $('rotulo-tamanho').value.trim();
+  if (!txt) { out.innerHTML = ''; return null; }
+  const novo = parseTamanho(txt);
+  if (!novo) {
+    out.innerHTML = `<span style="color:#991b1b">⚠ Formato não reconhecido. Ex.: 300 g, 1 kg, 900 ml, 30 un</span>`;
+    return null;
+  }
+  let html = '';
+  let eq = null;
+  const ant = painel.dataset.antValor ? { valor: parseFloat(painel.dataset.antValor), unidade: painel.dataset.antUnidade } : null;
+  const qtd = parseFloat(painel.dataset.qtd) || 0;
+  if (ant) {
+    eq = qtdEquivalente(qtd, ant, novo);
+    if (eq && eq.qtd !== qtd) {
+      html += `<label style="display:flex;gap:6px;align-items:center;color:var(--wine-dark);cursor:pointer"><input type="checkbox" id="rotulo-ajustar" checked> Ajustar a quantidade de <b>${qtd}</b> para <b>${eq.qtd}</b> (mantém ≈ ${escHtml(fmtTotalDim(eq.total, eq.dim))})</label>`;
+    } else if (!eq && tamanhoDimensao(ant.valor, ant.unidade) && tamanhoDimensao(novo.valor, novo.unidade)) {
+      html += `<span style="color:#854F0B">⚠ Unidade diferente da anterior (${escHtml(fmtTamanho(ant.valor, ant.unidade))}) — confira a quantidade.</span>`;
+    }
+  }
+  const ins = item && item.insumoId ? insumos.find(i => i.id === item.insumoId) : null;
+  if (ins && !tamanhoParaBaseInsumo(novo.valor, novo.unidade, ins.unidade || 'KG')) {
+    html += `${html ? '<br>' : ''}<span style="color:#854F0B">⚠ O insumo "${escHtml(ins.nome)}" é em ${escHtml(ins.unidade || 'KG')} — este tamanho não entra no cálculo do preço do insumo (usa o fator padrão).</span>`;
+  }
+  out.innerHTML = html;
+  return eq;
+}
+
+async function salvarRotuloAtual(itemId, limpar) {
+  try {
+    if (limpar) {
+      await atualizarRotuloListaAtual(itemId, { marca: null, tamanhoValor: null, tamanhoUnidade: null });
+      showToast('🏷️ Marca/tamanho removidos', 'success');
+      rotuloAbertoItemId = null;
+      renderListaAtual();
+      return;
+    }
+    const marca = ($('rotulo-marca')?.value || '').trim();
+    const txt = ($('rotulo-tamanho')?.value || '').trim();
+    const tam = txt ? parseTamanho(txt) : null;
+    if (txt && !tam) { showToast('⚠ Tamanho inválido (ex.: 300 g, 1 kg)', 'error'); return; }
+    const eq = atualizarEquivalenciaRotulo();
+    const ajustar = $('rotulo-ajustar')?.checked;
+    const dados = { marca, tamanhoValor: tam ? tam.valor : null, tamanhoUnidade: tam ? tam.unidade : null };
+    if (eq && ajustar) dados.qtd = eq.qtd;
+    await atualizarRotuloListaAtual(itemId, dados);
+    const rot = [marca, tam ? fmtTamanho(tam.valor, tam.unidade) : ''].filter(Boolean).join(' · ');
+    showToast(`🏷️ ${rot || 'Salvo'}${dados.qtd != null ? ` · qtd ${dados.qtd}` : ''}`, 'success');
+    rotuloAbertoItemId = null;
+    renderListaAtual();
+  } catch (e) {
+    showToast('⚠ Erro: ' + e.message, 'error');
+  }
+}
+
 async function toggleComprado(itemId, comprado) {
   try { await atualizarCompradoListaAtual(itemId, comprado); }
   catch (e) { showToast('⚠ Erro: ' + e.message, 'error'); }
@@ -3787,7 +4036,7 @@ function gerarPdfLista(origem = 'criacao') {
       totalItens++;
 
       html += `<tr>
-        <td class="col-item">${escHtml(item.nome)}</td>
+        <td class="col-item">${escHtml(item.nome)}${legendaMarcasTamanho(item) ? `<br><span style="font-size:9px;color:#888">${escHtml(legendaMarcasTamanho(item))}</span>` : ''}</td>
         <td class="col-tipo">${escHtml(item.tipo || '—')}</td>
         <td class="col-media">${media ? fmtMoeda(media) : '—'}</td>
         <td class="col-ultimo">${ultimo ? fmtMoeda(ultimo) : '—'}</td>
@@ -3839,7 +4088,16 @@ async function tratarFinalizarCompra() {
       qtd, preco, subtotal: sub,
       comprado: !!estado.comprado,
       fornecedor: item.fornecedorPreferido || '',
-      insumoId: item.insumoId || null
+      insumoId: item.insumoId || null,
+      // v20: o que foi comprado de fato
+      marca: estado.marca || null,
+      tamanhoValor: estado.tamanhoValor || null,
+      tamanhoUnidade: estado.tamanhoUnidade || null,
+      tamanhoBase: (() => {
+        if (!item.insumoId || !(estado.tamanhoValor > 0)) return null;
+        const ins = insumos.find(x => x.id === item.insumoId);
+        return ins ? tamanhoParaBaseInsumo(estado.tamanhoValor, estado.tamanhoUnidade, ins.unidade || 'KG') : null;
+      })()
     });
     total += sub;
   }
@@ -7675,6 +7933,8 @@ function setupEventos() {
 
   // Vínculo de insumo: mostra/esconde campo de fator + auto-detecta
   $('edit-insumo-select').addEventListener('change', aoMudarInsumoSelecionado);
+  $('edit-insumo-select').addEventListener('change', atualizarHintTamanho);
+  $('edit-tamanho').addEventListener('input', atualizarHintTamanho);
 
   document.querySelectorAll('[data-close-modal]').forEach(b => {
     b.addEventListener('click', () => {
@@ -7722,6 +7982,15 @@ function setupEventos() {
     if (action === 'toggle-cat-atual') toggleCatAtual(target.dataset.catId);
     else if (action === 'remover-da-atual') removerDaListaAtual(itemId);
     else if (action === 'editar-item') abrirModalEditar(itemId);
+    // v20: painel marca/tamanho
+    else if (action === 'rotulo-abrir') { rotuloAbertoItemId = rotuloAbertoItemId === itemId ? null : itemId; renderListaAtual(); }
+    else if (action === 'rotulo-fechar') { rotuloAbertoItemId = null; renderListaAtual(); }
+    else if (action === 'rotulo-chip') { const inp = $('rotulo-marca'); if (inp) { inp.value = target.dataset.marca; inp.focus(); } }
+    else if (action === 'rotulo-salvar') salvarRotuloAtual(itemId, false);
+    else if (action === 'rotulo-limpar') salvarRotuloAtual(itemId, true);
+  });
+  $('list-atual').addEventListener('input', e => {
+    if (e.target.id === 'rotulo-tamanho') atualizarEquivalenciaRotulo();
   });
 
   $('add-atual-resultados').addEventListener('click', e => {
