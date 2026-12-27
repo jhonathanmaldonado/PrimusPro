@@ -2481,26 +2481,33 @@ const FERRAMENTAS_IA = [
 const CATEGORIAS = ["prato", "entrada", "bebida", "sobremesa", "outros"];
 const REF_CATEGORIAS = () => db.collection("primus_config").doc("categorias_produto");
 const AGREGADOS = ["entrada", "bebida", "sobremesa"];
+// Sempre por PALAVRA inteira (\b): sem isso "CHA " (chá) casava com VENTRECHA e "COCA" com PACOCA, e o prato virava bebida.
+// A ordem importa: GELATO CAFE é sobremesa, PORCAO DE VENTRECHA é entrada, PASSAPORT KIDS é outros.
 function categoriaPorPalavra(nome) {
-  const n = nome.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  if (/SORVETE|PICOLE|MALPE|ACAI|PUDIM|MOUSSE|PETIT|SOBREMESA|DOCE|BROWNIE|TORTA|CHURROS|SUNDAE|CASQUINHA/.test(n)) return "sobremesa";
-  if (/COCA|PEPSI|GUARANA|FANTA|SPRITE|SCHWEPPES|TONICA|REFRI|SUCO|AGUA|H2O|SODA|LIMONADA|CERVEJA|CHOPP|CHOPE|HEINEKEN|BUDWEISER|CORONA|STELLA|SPATEN|ORIGINAL|BRAHMA|SKOL|AMSTEL|LONG NECK|VINHO|ESPUMANTE|CAIPIRINHA|CAIPIROSKA|DRINK|DOSE|GIN|WHISKY|VODKA|CACHACA|ENERGETICO|RED BULL|CAFE|CHA |MATE|ICE|APEROL|MOJITO|SAKE/.test(n)) return "bebida";
-  if (/EMBALAGEM|MARMITEX|SACOLA|DESCARTAVEL|TAXA|COUVERT|GORJETA|SERVICO|ENTREGA|DELIVERY/.test(n)) return "outros";
-  if (/ENTRADA|PORCAO|ISCA|BOLINHO|PASTEL|CALDO|PETISCO|CEVICHE|CARPACCIO|SALADA|BRUSCHETTA|MANDIOCA FRITA|BATATA FRITA/.test(n)) return "entrada";
+  const n = nome.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+  if (/\b(SORVETE|GELATO|SORBET|PICOLE|MALPE|ACAI|PUDIM|MOUSSE|PETIT|SOBREMESA|DOCE|BROWNIE|TORTA|CHURROS|SUNDAE|CASQUINHA|IOGURTE|CHOCOLATE)/.test(n)) return "sobremesa";
+  if (/\b(COCA|PEPSI|GUARANA|KUAT|FANTA|SPRITE|SCHWEPPES|TONICA|REFRI|SUCO|AGUA|H2O|SODA|LIMONADA|KOMBUCHA|CERVEJA|CHOPP|CHOPE|HEINEKEN|BUDWEISER|CORONA|STELLA|LOUVADA|SPATEN|ORIGINAL|BRAHMA|SKOL|AMSTEL|LONG NECK|VINHO|ESPUMANTE|CAIPIRINHA|CAIPIROSKA|DRINK|DOSE|SHOT|GINGER|WHISKY|VODKA|CACHACA|CAMPARI|PINA COLADA|ENERGETICO|RED BULL|CAFE|CAPPUCCINO|APEROL|MOJITO|SAKE)/.test(n)
+    || /\b(CHA|MATE|ICE|GIN|CDB)\b/.test(n)) return "bebida";
+  if (/\b(EMBALAGEM|MARMITEX|SACOLA|DESCARTAVEL|TAXA|COUVERT|GORJETA|SERVICO|ENTREGA|DELIVERY|PASSAPORT|COPO|KIT FESTA|REPOSICAO)/.test(n)) return "outros";
+  if (/\b(ENTRADA|PORCAO|ISCA|BOLINHO|PASTEL|CALDO|PETISCO|A PALITO|COSTELINHA|CROQUETE|CEVICHE|CARPACCIO|SALADA|BRUSCHETTA|MANDIOCA FRITA|BATATA FRITA)/.test(n)) return "entrada";
+  if (/\b(PEIXADA|VENTRECHA|MOJICA|MOJIQUINHA|MOQUECA|ESCABECHE|PARMEGIANA|PINTADO|FILE|PICADINHO|FRANGO|COMBINADO|INDIVIDUAL|KIDS|RODIZIO|GUARNICAO|ARROZ|FEIJAO|FAROFA|PIRAO|VINAGRETE|BANANA FRITA)/.test(n)) return "prato";
   return null;
 }
+// Gravados como bebida pela regra antiga (VENTRECHA, GELATO PACOCA...): classifica de novo e regrava.
+const bebidaPorEngano = (n, c) => c === "bebida" && /VENTRECHA|GELATO/.test(n);
 async function mapaCategorias(nomes) {
   const s = await REF_CATEGORIAS().get();
   const mapa = (s.exists && s.data().mapa) || {};
-  const faltam = [...new Set(nomes)].filter((n) => !mapa[n]);
+  const faltam = [...new Set(nomes)].filter((n) => !mapa[n] || bebidaPorEngano(n, mapa[n]));
   if (!faltam.length) return mapa;
   const novos = {};
   const pessoas = await lerPessoasPorProduto();
   const duvida = [];
   faltam.forEach((n) => { const c = categoriaPorPalavra(n); if (c) novos[n] = c; else duvida.push(n); });
   // O resto: o Claude classifica (com a dica de quantas pessoas o produto serve, quando existe)
-  for (let i = 0; i < duvida.length; i += 250) {
-    const lote = duvida.slice(i, i + 250);
+  // Lote pequeno: se a resposta vier cortada, perde só aquele lote (e não o cardápio quase todo).
+  for (let i = 0; i < duvida.length; i += 60) {
+    const lote = duvida.slice(i, i + 60);
     try {
       const lista = lote.map((n) => `${n}${pessoas[n] !== undefined ? ` [serve ${pessoas[n]} pessoa(s)]` : ""}`).join("\n");
       const r = await fetch("https://api.anthropic.com/v1/messages", {
