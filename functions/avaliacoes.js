@@ -38,7 +38,9 @@ const DESTAQUES = [
   { texto: "os sorvetes artesanais", re: /sorvete/i },
   { texto: "o deck ecológico à beira do Rio Cuiabá", re: /deck|beira do rio/i },
   { texto: "a sombra da tamarineira", re: /tamarin/i },
-  { texto: "os clássicos da cozinha cuiabana, como a peixada e a ventrecha", re: /peixada|ventrecha|cl[aá]ssicos/i },
+  { texto: "a Peixada Especial, nossa campeã de vendas", re: /peixada/i },
+  { texto: "o pastel de peixe, eleito o melhor petisco da cidade no festival Bar em Bar, da Abrasel-MT", re: /past[eé]l|past[eé]is/i },
+  { texto: "o bolinho de peixe, receita da nossa família que já está na terceira geração", re: /bolinho/i },
 ];
 const ESTRELAS = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
 // Botões fixos embaixo da conversa (teclado do bot).
@@ -152,7 +154,10 @@ SOBRE A CASA (nunca invente nada além disso):
 - Estacionamento próprio e gratuito. Parquinho (espaço kids) gratuito, com monitora.
 - Gastronomia 100% sem glúten (gluten free, segura pra celíacos). Sorvetes artesanais.
 - Deck ecológico à beira do Rio Cuiabá, sombra da tamarineira.
-- Clássicos: bolinho de peixe, pastel de peixe, peixada cuiabana, pintado, ventrecha, pacu com farofa de banana.
+- Peixada Especial: o prato campeão de vendas.
+- Pastel de peixe: entrada das mais pedidas, eleito o melhor petisco da cidade no festival Bar em Bar, da Abrasel-MT (não cite o ano).
+- Bolinho de peixe: entrada das mais pedidas, receita da família que já está na terceira geração ("da nossa família para a sua": use essa frase só de vez em quando).
+- Também no cardápio, pra comentar só se a pessoa citar: pintado, ventrecha, pacu com farofa de banana.
 
 TOM E FORMA:
 - Português do Brasil, caloroso e natural, de gente da casa. Sem exagero e sem cara de propaganda.
