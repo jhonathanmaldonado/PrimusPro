@@ -28,6 +28,18 @@ const BASE_REVIEWS = `https://mybusiness.googleapis.com/v4/${CONTA}/${LOCAL}/rev
 
 const MODELO = "claude-sonnet-5-5";
 const MAX_POR_RODADA = 15;         // no máx. 15 avaliações novas por checagem
+const MEMORIA_RESPOSTAS = 15;      // últimas respostas mostradas ao Claude, pra ele não se repetir
+// Destaques da casa: cada resposta a elogio leva pelo menos um, em rodízio (os usados
+// há mais tempo primeiro). "re" reconhece o destaque num texto já escrito.
+const DESTAQUES = [
+  { texto: "o estacionamento próprio e gratuito", re: /estaciona/i },
+  { texto: "o parquinho gratuito com monitora", re: /parquinho|kids|monitora/i },
+  { texto: "a gastronomia 100% sem glúten", re: /gl[uú]ten/i },
+  { texto: "os sorvetes artesanais", re: /sorvete/i },
+  { texto: "o deck ecológico à beira do Rio Cuiabá", re: /deck|beira do rio/i },
+  { texto: "a sombra da tamarineira", re: /tamarin/i },
+  { texto: "os clássicos da cozinha cuiabana, como a peixada e a ventrecha", re: /peixada|ventrecha|cl[aá]ssicos/i },
+];
 const ESTRELAS = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
 // Botões fixos embaixo da conversa (teclado do bot).
 const BOTAO_CHECAR = "🔎 Checar";
@@ -133,41 +145,57 @@ module.exports = function avaliacoes({ REGIAO, TELEGRAM_CHAT_ID, TELEGRAM_WEBHOO
 
   // ---------- sugestão de resposta (Claude) ----------
   const PROMPT_BASE =
-`Você escreve as respostas do restaurante Primus Peixaria às avaliações do Google. A resposta é pública e assinada pela casa.
+`Você escreve as respostas do restaurante Primus Peixaria às avaliações do Google. A resposta é pública e assinada pela casa. Pense nela como uma vitrine: quem está escolhendo onde almoçar lê várias seguidas e avalia a casa pelo jeito de responder. Cada uma precisa parecer escrita só pra aquela pessoa e dar mais um motivo pra conhecer a Primus.
 
-SOBRE A CASA (use só o que combinar com o que o cliente falou; nunca invente nada além disso):
-- Peixaria à beira do Rio Cuiabá, no São Gonçalo Beira Rio, em Cuiabá-MT. Almoço de quarta a domingo e feriados, das 11h às 15h. Estacionamento próprio.
-- Cardápio 100% sem glúten (seguro pra celíacos), sorvetes artesanais, deck à beira do rio, sombra da tamarineira, espaço kids com monitora.
+SOBRE A CASA (nunca invente nada além disso):
+- Peixaria à beira do Rio Cuiabá, no São Gonçalo Beira Rio, em Cuiabá-MT. Serve almoço.
+- Estacionamento próprio e gratuito. Parquinho (espaço kids) gratuito, com monitora.
+- Gastronomia 100% sem glúten (gluten free, segura pra celíacos). Sorvetes artesanais.
+- Deck ecológico à beira do Rio Cuiabá, sombra da tamarineira.
 - Clássicos: bolinho de peixe, pastel de peixe, peixada cuiabana, pintado, ventrecha, pacu com farofa de banana.
 
-REGRAS:
-- Português do Brasil, tom caloroso e natural, de gente da casa. Nada de clichê de robô nem exagero.
-- Comece pelo primeiro nome da pessoa, só se parecer nome de gente. Se for empresa, e-mail ou apelido estranho, comece sem nome.
-- Comente algo específico do que a pessoa escreveu (prato, ocasião, detalhe). Se citou um garçom ou funcionário pelo nome, diga que o elogio foi repassado a ele.
-- Só nota, sem texto: uma frase curta de agradecimento e convite pra voltar.
-- 4 estrelas sem texto: agradeça e convide a contar o que faltou pra nota máxima.
-- 1 a 3 estrelas, ou qualquer reclamação: peça desculpas com sinceridade, sem discutir e sem culpar o cliente; não prometa mudanças concretas nem afirme fatos que você não sabe; convide a falar com a gente pelo WhatsApp.
-- Não cite doenças, nomes de crianças nem dados pessoais além do primeiro nome, mesmo que a pessoa tenha citado. Pode falar do cardápio sem glúten.
-- No máximo 3 frases (até uns 350 caracteres). Sem hashtags, sem links.
-- Termine sempre com " — Equipe Primus".
-- Responda SÓ com o texto da resposta, sem aspas e sem explicação.
+TOM E FORMA:
+- Português do Brasil, caloroso e natural, de gente da casa. Sem exagero e sem cara de propaganda.
+- Use o primeiro nome da pessoa só se parecer nome de gente (não empresa, e-mail nem apelido estranho). Ele não precisa ser sempre a primeira palavra.
+- Comente algo específico do que a pessoa escreveu (prato, ocasião, detalhe), sem só repetir as palavras dela. Se citou um garçom ou funcionário pelo nome, diga que o elogio foi repassado a ele.
+- De 2 a 4 frases, até uns 450 caracteres. Sem hashtags, sem links, sem lista.
+- Não cite doenças, nomes de crianças nem dados pessoais além do primeiro nome, mesmo que a pessoa tenha citado.
+- Não afirme como foi a visita se a pessoa não contou (se veio com crianças, onde sentou, o que comeu).
 
-EXEMPLOS DO TOM:
-- (5★, "O melhor peixe de Cuiabá") → Mariana, que elogio! Ser lembrada como o melhor peixe de Cuiabá é tudo o que a gente busca todo dia na cozinha. Muito obrigado, e volte sempre! — Equipe Primus
-- (5★, elogiou o garçom Luiz) → Alan, obrigado por destacar o Luiz! Explicar bem o cardápio faz toda a diferença, e o elogio já chegou até ele. Volte sempre! — Equipe Primus
-- (5★, só nota) → Pedro, obrigado pela nota máxima! Foi um prazer receber você. Volte sempre! — Equipe Primus
-- (2★, prato veio só porção kids sem avisar) → Flora, pedimos desculpas. Ao sugerir o prato, deveríamos ter explicado que era uma porção kids. Esperamos ter a chance de te receber melhor da próxima vez. — Equipe Primus`;
+ELOGIOS (4 e 5 estrelas, sem reclamação):
+- Inclua pelo menos um destaque da casa que a pessoa NÃO citou, escolhido em DESTAQUES DA VEZ: o que combinar melhor com o que ela escreveu. No máximo dois, nunca uma lista.
+- Encaixe o destaque na conversa, como dica ou convite concreto pra próxima visita.
+- Só nota, sem texto: também leva destaque, em 2 ou 3 frases.
+- 4 estrelas sem texto: convide também a contar o que faltou pra nota máxima.
 
+RECLAMAÇÕES (1 a 3 estrelas, ou qualquer crítica):
+- Peça desculpas com sinceridade pelo ponto específico, sem discutir e sem culpar o cliente. Não prometa mudanças concretas nem afirme fatos que você não sabe. Convide a falar com a gente pelo WhatsApp.
+- NÃO coloque destaque da casa: em cima de uma reclamação soa como propaganda.
+
+VARIEDADE:
+- Compare com as RESPOSTAS RECENTES. Mude a abertura, a estrutura e o fechamento: não comece nem termine como elas e não reaproveite frases.
+- Evite as fórmulas gastas "muito obrigado pelas palavras", "ficamos felizes que", "foi um prazer receber você" e "volte sempre".
+
+EXEMPLOS (mostram o nível; não copie as frases):
+- (5★, "O melhor peixe de Cuiabá") → Melhor peixe de Cuiabá, na terra do peixe? Mariana, esse elogio foi direto pra cozinha! Na próxima, guarde um espacinho pra sobremesa: os nossos sorvetes são artesanais. — Equipe Primus
+- (5★, elogiou o garçom Luiz) → Alan, o seu elogio já chegou até o Luiz! Explicar cada prato com calma faz parte do almoço. Quando voltar, peça a ele uma mesa perto do deck, com o Rio Cuiabá de companhia. — Equipe Primus
+- (5★, só nota) → Cinco estrelas dizem muito, Pedro, obrigado! Se um dia vier com a criançada, tem parquinho gratuito com monitora, e o almoço dos adultos rende bem mais. — Equipe Primus
+- (2★, prato veio só porção kids sem avisar) → Flora, pedimos desculpas. Ao sugerir o prato, deveríamos ter explicado que era uma porção kids. Se puder, chame a gente no WhatsApp: queremos ouvir você e acertar isso. — Equipe Primus
+
+Termine sempre com " — Equipe Primus". Responda SÓ com o texto da resposta, sem aspas e sem explicação.`;
+
+  // max_tokens com folga: o modelo pensa antes de escrever, e o raciocínio conta no limite.
   async function claudeTexto(apiKey, prompt) {
     const r = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       signal: AbortSignal.timeout(60000),
       headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({ model: MODELO, max_tokens: 600, messages: [{ role: "user", content: prompt }] }),
+      body: JSON.stringify({ model: MODELO, max_tokens: 4000, output_config: { effort: "medium" }, messages: [{ role: "user", content: prompt }] }),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(`API do Claude ${r.status}: ${(j.error && j.error.message) || "erro"}`);
     await registrarUso(j.usage);
+    if (j.stop_reason !== "end_turn") throw new Error(`resposta incompleta (${j.stop_reason})`);
     return (j.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
   }
 
@@ -186,28 +214,55 @@ EXEMPLOS DO TOM:
     }
   }
 
-  function rascunhoPadrao(av) {
+  // Respostas mais recentes (publicadas ou esperando), da mais nova pra mais antiga.
+  async function respostasRecentes() {
+    try {
+      const snap = await COL().orderBy("criadoEm", "desc").limit(MEMORIA_RESPOSTAS).get();
+      return snap.docs.map((d) => d.data()).filter((d) => d.rascunho && d.estado !== "pulada").map((d) => d.rascunho);
+    } catch (e) {
+      console.error("[gmn] erro lendo respostas recentes:", e.message);
+      return [];
+    }
+  }
+
+  // Os 3 destaques usados há mais tempo, fora os que o próprio cliente já citou.
+  function destaquesDaVez(av, recentes) {
+    const ultimoUso = (d) => { const i = recentes.findIndex((t) => d.re.test(t)); return i < 0 ? Infinity : i; };
+    return DESTAQUES.filter((d) => !d.re.test(av.comentario || ""))
+      .map((d) => ({ texto: d.texto, uso: ultimoUso(d), sorte: Math.random() }))
+      .sort((a, b) => (a.uso === b.uso ? a.sorte - b.sorte : b.uso - a.uso))
+      .slice(0, 3).map((d) => d.texto);
+  }
+
+  function rascunhoPadrao(av, destaque) {
     const nome = /^[A-Za-zÀ-ÿ]{3,}$/.test(String(av.nome).split(" ")[0]) ? `${String(av.nome).split(" ")[0]}, ` : "";
     if (av.estrelas <= 3) return comAssinatura(`${nome}sentimos muito que a sua experiência não tenha sido boa. Gostaríamos de entender o que aconteceu: se puder, fale com a gente pelo WhatsApp.`);
-    if (av.estrelas === 4 && !av.comentario) return comAssinatura(`${nome}obrigado pelas 4 estrelas! Se tiver alguma sugestão pra próxima visita ser nota máxima, conta pra gente.`);
-    return comAssinatura(`${nome}muito obrigado pela avaliação! Foi um prazer receber você. Volte sempre!`);
+    const dica = destaque ? ` Na próxima visita, aproveite também ${destaque}.` : "";
+    if (av.estrelas === 4 && !av.comentario) return comAssinatura(`${nome}obrigado pelas 4 estrelas! Se tiver alguma sugestão pra próxima visita ser nota máxima, conta pra gente.${dica}`);
+    return comAssinatura(`${nome}muito obrigado pela avaliação!${dica || " Volte sempre!"}`);
   }
 
   async function gerarRascunho(av, apiKey, anterior) {
-    if (!apiKey) return rascunhoPadrao(av);
+    const recentes = await respostasRecentes();
+    // "Outra sugestão": o destaque da sugestão anterior conta como o mais recente.
+    const destaques = destaquesDaVez(av, anterior ? [anterior, ...recentes] : recentes);
+    if (!apiKey) return rascunhoPadrao(av, destaques[0]);
     const prompt = `${PROMPT_BASE}
 
+RESPOSTAS RECENTES (só pra não se repetir):
+${recentes.length ? recentes.map((t) => `- ${t}`).join("\n") : "(nenhuma)"}
+` + (av.estrelas >= 4 ? `\nDESTAQUES DA VEZ: ${destaques.join("; ")}\n` : "") + `
 AVALIAÇÃO:
 Nome: ${av.nome}
 Estrelas: ${av.estrelas}
 Texto: ${av.comentario || "(só deu a nota, sem texto)"}` +
-      (anterior ? `\n\nJá foi sugerida esta resposta e o dono quer OUTRA, com outras palavras:\n${anterior}` : "");
+      (anterior ? `\n\nJá foi sugerida esta resposta e o dono quer OUTRA, com outra ideia e outras palavras:\n${anterior}` : "");
     try {
       const t = (await claudeTexto(apiKey, prompt)).replace(/^["“]|["”]$/g, "").trim();
-      return t ? comAssinatura(t).slice(0, 1500) : rascunhoPadrao(av);
+      return t ? comAssinatura(t).slice(0, 1500) : rascunhoPadrao(av, destaques[0]);
     } catch (e) {
       console.error("[gmn] Claude falhou, usa resposta padrão:", e.message);
-      return rascunhoPadrao(av);
+      return rascunhoPadrao(av, destaques[0]);
     }
   }
 
@@ -445,19 +500,27 @@ Texto: ${av.comentario || "(só deu a nota, sem texto)"}` +
   const chaveClaude = () => { try { return ANTHROPIC_API_KEY.value(); } catch (_) { return ""; } };
 
   const checarAvaliacoes = onSchedule(
-    { schedule: "0 10 * * *", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 300, secrets: SEGREDOS },
+    { schedule: "0 10 * * *", timeZone: "America/Cuiaba", region: REGIAO, timeoutSeconds: 540, secrets: SEGREDOS },
     async () => {
       try {
         const r = await checarNovas(TELEGRAM_GMN_TOKEN.value(), TELEGRAM_CHAT_ID.value(), chaveClaude());
         console.log(`[gmn] checagem: ${r.novas} nova(s) enviada(s) · ${r.semResposta} sem resposta no Google`);
       } catch (e) {
         console.error("[gmn] checagem falhou:", e);
+        // Sem este aviso, uma falha parece um dia sem avaliação nova.
+        const erro = String((e && e.message) || e).slice(0, 300);
+        await tg(TELEGRAM_GMN_TOKEN.value(), "sendMessage", { chat_id: TELEGRAM_CHAT_ID.value(), parse_mode: "HTML", reply_markup: TECLADO_GMN,
+          text: "⚠️ <b>A checagem das avaliações falhou hoje.</b>\nPode ter avaliação nova sem resposta no Google.\n" +
+            `<code>${escHtml(erro)}</code>\n\n` +
+            (/invalid_grant/.test(erro)
+              ? "O acesso ao Google venceu ou foi revogado: é preciso gerar outro GMN_REFRESH_TOKEN."
+              : "Toque em <b>🔎 Checar</b> pra tentar de novo.") });
       }
     }
   );
 
   const telegramGmn = onRequest(
-    { region: REGIAO, timeoutSeconds: 120, secrets: [...SEGREDOS, TELEGRAM_WEBHOOK_SECRET] },
+    { region: REGIAO, timeoutSeconds: 300, secrets: [...SEGREDOS, TELEGRAM_WEBHOOK_SECRET] },
     async (req, res) => {
       if (req.method !== "POST") { res.status(200).send("ok"); return; }
       if (req.get("X-Telegram-Bot-Api-Secret-Token") !== TELEGRAM_WEBHOOK_SECRET.value()) {
