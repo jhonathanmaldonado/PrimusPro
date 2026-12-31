@@ -1,5 +1,6 @@
 // ============================================================
-// PRIMUS ETIQUETAS - js/app.js (v13)
+// PRIMUS ETIQUETAS - js/app.js (v14)
+// v14: so a versao do rodape (quantidade digitavel em emissao.js v4 / historico.js v4)
 // v13: chave geral "Hora na etiqueta" (gestor e chef), lida em tempo real de config/sistema
 // v12: QR abre a etiqueta so para consulta
 // v10: Fase 4 (historico e reimpressao em js/historico.js); QR da etiqueta abre o detalhe (?e=NUM)
@@ -33,7 +34,7 @@ import {
   configurarEmissao, abrirEmitir, encerrarEmissao, definirModoAparelho, modoAparelhoSalvo
 } from "./emissao.js";
 
-const VERSAO_APP = "v13";
+const VERSAO_APP = "v14";
 const CHAVE_ULTIMO_USUARIO = "primusEtiquetas.ultimoUsuario";
 const ONLINE_ATE_SEG = 150; // agente manda sinal a cada 60 s
 

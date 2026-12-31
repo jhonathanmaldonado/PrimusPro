@@ -404,11 +404,13 @@
   .botao-modo.atual { border-color: var(--tinta); box-shadow: 0 0 0 3px rgba(31, 26, 28, .12); }
   .contador { display: grid; grid-template-columns: 64px 1fr 64px; align-items: center; gap: 10px; margin-bottom: 18px; }
   .contador button {
+    touch-action: manipulation;
     height: 64px; border-radius: 14px; border: 2px solid var(--linha); background: #fff;
     font: 700 32px var(--titulo); color: var(--bordo); cursor: pointer;
   }
   .contador button:disabled { opacity: .35; cursor: default; }
   .contador output { text-align: center; font: 700 40px var(--titulo); }
+  .contador input.qtd { height: 64px; padding: 0; text-align: center; font: 700 40px var(--titulo); touch-action: manipulation; }
   .alternancia { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
   .alternancia button {
     min-height: 54px; border-radius: 12px; border: 2px solid var(--linha); background: #fff;
@@ -709,7 +711,7 @@
       <label>Quantidade</label>
       <div class="contador">
         <button id="emissao-menos" type="button" aria-label="Menos uma">−</button>
-        <output id="emissao-copias">1</output>
+        <input id="emissao-copias" class="qtd" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="2" autocomplete="off" value="1" aria-label="Quantidade de etiquetas">
         <button id="emissao-mais" type="button" aria-label="Mais uma">+</button>
       </div>
       <label>Manipulação</label>
@@ -766,7 +768,7 @@
         <label>Reimprimir (sai idêntica à original)</label>
         <div class="contador">
           <button id="detalhe-menos" type="button" aria-label="Menos uma">−</button>
-          <output id="detalhe-copias">1</output>
+          <input id="detalhe-copias" class="qtd" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="2" autocomplete="off" value="1" aria-label="Quantidade de etiquetas">
           <button id="detalhe-mais" type="button" aria-label="Mais uma">+</button>
         </div>
         <p id="detalhe-motivo" class="aviso-caixa" hidden></p>

@@ -1,5 +1,6 @@
 // ============================================================
-// PRIMUS ETIQUETAS - js/historico.js (v3)
+// PRIMUS ETIQUETAS - js/historico.js (v4)
+// v4: quantidade da reimpressao digitada ou pelos botoes - e + (campoQuantidade)
 // v3: mostra a observacao (lista e detalhe) e as datas como sairam na etiqueta (com ou sem hora)
 // v2: aberto pelo QR = so consulta (reimpressao so pelo Historico)
 // Fase 4: historico de etiquetas (filtro por dia, produto e responsavel),
@@ -10,7 +11,7 @@ import {
   normalizarBusca, traduzirErro, formatarCodigo,
   observarEtiquetasDoDia, lerEtiqueta, observarCodigo, reimprimirEtiqueta
 } from "./db.js";
-import { $, mostrarTela, mostrarErro, ocupado, abrirModal, fecharModal, aviso, escapar } from "./ui.js";
+import { $, mostrarTela, mostrarErro, ocupado, abrirModal, fecharModal, aviso, escapar, campoQuantidade } from "./ui.js";
 import { comResponsavel, acompanhar } from "./emissao.js";
 
 const MAX_COPIAS_REIMPRESSAO = 10;
@@ -25,6 +26,7 @@ let filtroResponsavel = "";
 let cancelarDetalhe = null;
 let detalhe = null;       // etiqueta original aberta
 let copiasReimp = 1;
+let quantidadeReimp = null; // campo de quantidade (campoQuantidade)
 let timerRelogio = null;
 let somenteConsulta = false; // true quando aberto pelo QR
 
@@ -67,8 +69,10 @@ export function configurarHistorico({ impressoraOnline, voltar }) {
   });
 
   $("detalhe-fechar").addEventListener("click", fecharDetalhe);
-  $("detalhe-menos").addEventListener("click", () => { copiasReimp = Math.max(1, copiasReimp - 1); desenharReimpressao(); });
-  $("detalhe-mais").addEventListener("click", () => { copiasReimp = Math.min(MAX_COPIAS_REIMPRESSAO, copiasReimp + 1); desenharReimpressao(); });
+  quantidadeReimp = campoQuantidade({
+    campo: "detalhe-copias", menos: "detalhe-menos", mais: "detalhe-mais", max: MAX_COPIAS_REIMPRESSAO,
+    aoMudar: (n) => { copiasReimp = n; desenharReimpressao(); }
+  });
   $("detalhe-reimprimir").addEventListener("click", clicarReimprimir);
 }
 
@@ -160,6 +164,7 @@ export async function abrirDetalhe(num, opcoes) {
   somenteConsulta = !!(opcoes && opcoes.somenteConsulta);
   detalhe = null;
   copiasReimp = 1;
+  quantidadeReimp.definir(1);
   mostrarErro("detalhe-erro", "");
   $("detalhe-codigo").textContent = `#${formatarCodigo(num)}`;
   $("detalhe-corpo").innerHTML = '<p class="vazio">Carregando...</p>';
@@ -231,9 +236,7 @@ function desenharReimpressao() {
   const online = getImpressoraOnline();
   const bloco = $("bloco-reimprimir");
   bloco.hidden = false;
-  $("detalhe-copias").textContent = String(copiasReimp);
-  $("detalhe-menos").disabled = copiasReimp <= 1;
-  $("detalhe-mais").disabled = copiasReimp >= MAX_COPIAS_REIMPRESSAO;
+  quantidadeReimp.desenhar();
   const botao = $("detalhe-reimprimir");
   let motivo = "";
   if (venc) motivo = "Vencida: não pode ser reimpressa.";
@@ -260,6 +263,7 @@ function clicarReimprimir() {
       acompanhar(id, original.produto, qtd, `#${original.codigo} 2ª via`);
       aviso("Reimpressão enviada.");
       copiasReimp = 1;
+      quantidadeReimp.definir(1);
     } catch (e) {
       mostrarErro("detalhe-erro", traduzirErro(e));
     } finally {

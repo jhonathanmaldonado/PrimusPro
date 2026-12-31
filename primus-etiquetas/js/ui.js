@@ -1,5 +1,6 @@
 // ============================================================
-// PRIMUS ETIQUETAS - js/ui.js (v1)
+// PRIMUS ETIQUETAS - js/ui.js (v2)
+// v2: campoQuantidade() - quantidade digitada ou pelos botoes - e +
 // Utilitarios de tela compartilhados (telas, modais, avisos, texto)
 // ============================================================
 
@@ -60,4 +61,45 @@ export function escapar(texto) {
 export function focarSemRolar(id) {
   const el = $(id);
   if (el) el.focus({ preventScroll: true });
+}
+
+// Quantidade: digitar no campo ou usar os botoes - e +. O valor fica sempre entre 1 e max.
+// Enquanto digita, o campo vazio mantem o ultimo valor valido; ao sair do campo, ele volta a mostrar esse valor.
+export function campoQuantidade({ campo, menos, mais, max, aoMudar }) {
+  const c = $(campo), bMenos = $(menos), bMais = $(mais);
+  let valor = 1;
+  const limitar = (n) => Math.min(max, Math.max(1, n));
+  const botoes = () => { bMenos.disabled = valor <= 1; bMais.disabled = valor >= max; };
+  function desenhar() {
+    if (document.activeElement !== c) c.value = String(valor);
+    botoes();
+  }
+  function mudar(n) {
+    valor = limitar(n);
+    desenhar();
+    aoMudar(valor);
+  }
+  bMenos.addEventListener("click", () => mudar(valor - 1));
+  bMais.addEventListener("click", () => mudar(valor + 1));
+  c.addEventListener("focus", () => c.select());
+  c.addEventListener("input", () => {
+    const digitos = c.value.replace(/\D/g, "").slice(0, String(max).length);
+    if (digitos !== c.value) c.value = digitos;
+    if (digitos === "") return;
+    const n = Number(digitos);
+    if (n > max) {
+      c.value = String(max);
+      aviso(`No máximo ${max} etiquetas por vez.`);
+    }
+    valor = limitar(n);
+    botoes();
+    aoMudar(valor);
+  });
+  c.addEventListener("blur", () => { c.value = String(valor); });
+  c.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); c.blur(); } });
+  return {
+    obter: () => valor,
+    definir: (n) => { valor = limitar(n); desenhar(); },
+    desenhar
+  };
 }

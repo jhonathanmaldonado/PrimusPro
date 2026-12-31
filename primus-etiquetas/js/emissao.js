@@ -1,5 +1,6 @@
 // ============================================================
-// PRIMUS ETIQUETAS - js/emissao.js (v3)
+// PRIMUS ETIQUETAS - js/emissao.js (v4)
+// v4: quantidade digitada ou pelos botoes - e + (campoQuantidade)
 // v3: observacao (ate 40 letras) e hora opcional (chave geral; validade < 72 h sai com hora)
 // v2: comResponsavel() e acompanhar() exportados para a reimpressao (Fase 4)
 // Fase 3: emissao de etiquetas
@@ -13,7 +14,7 @@ import {
   MAX_OBSERVACAO, HORAS_MIN_SO_DATA
 } from "./db.js";
 import {
-  $, mostrarTela, mostrarErro, ocupado, abrirModal, fecharModal, aviso, escapar, focarSemRolar
+  $, mostrarTela, mostrarErro, ocupado, abrirModal, fecharModal, aviso, escapar, focarSemRolar, campoQuantidade
 } from "./ui.js";
 import { garantirDados, obterProdutos, obterGrupos, nomeDoGrupo, textoValidade } from "./produtos.js";
 
@@ -30,6 +31,7 @@ let textoBusca = "";
 let produtoAtual = null;
 let modoAtual = null;
 let copias = 1;
+let quantidade = null; // campo de quantidade (campoQuantidade)
 let manipulacaoAgora = true;
 let responsavel = null;        // { uid, nome, validoAte }
 let usuariosAtivos = [];
@@ -81,8 +83,10 @@ export function configurarEmissao({ obterPerfil, impressoraOnline, mostrarHora, 
     const b = ev.target.closest("[data-modo]");
     if (b) { modoAtual = MODOS.find((m) => m.id === b.dataset.modo) || null; desenharEmissao(); }
   });
-  $("emissao-menos").addEventListener("click", () => { copias = Math.max(1, copias - 1); desenharEmissao(); });
-  $("emissao-mais").addEventListener("click", () => { copias = Math.min(MAX_COPIAS, copias + 1); desenharEmissao(); });
+  quantidade = campoQuantidade({
+    campo: "emissao-copias", menos: "emissao-menos", mais: "emissao-mais", max: MAX_COPIAS,
+    aoMudar: (n) => { copias = n; desenharEmissao(); }
+  });
   $("emissao-agora").addEventListener("click", () => { manipulacaoAgora = true; desenharEmissao(); });
   $("emissao-antes").addEventListener("click", () => {
     manipulacaoAgora = false;
@@ -189,6 +193,7 @@ function abrirEmissao(produto) {
   const modos = modosDisponiveis(produto);
   modoAtual = modos.length === 1 ? modos[0] : null;
   copias = 1;
+  quantidade.definir(1);
   manipulacaoAgora = true;
   $("emissao-hora").value = "";
   $("emissao-obs").value = "";
@@ -242,9 +247,7 @@ function desenharEmissao() {
   for (const b of $("emissao-modos").querySelectorAll("[data-modo]")) {
     b.classList.toggle("atual", !!modoAtual && b.dataset.modo === modoAtual.id);
   }
-  $("emissao-copias").textContent = String(copias);
-  $("emissao-menos").disabled = copias <= 1;
-  $("emissao-mais").disabled = copias >= MAX_COPIAS;
+  quantidade.desenhar();
   $("emissao-agora").classList.toggle("atual", manipulacaoAgora);
   $("emissao-antes").classList.toggle("atual", !manipulacaoAgora);
   $("bloco-hora").hidden = manipulacaoAgora;
